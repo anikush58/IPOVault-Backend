@@ -11,6 +11,7 @@ import { AdminIpoService } from '../admin/admin-ipo.service';
 import { IpoGuruService } from '../ipo-guru/ipo-guru.service';
 import { IpoTimelineSchedulerService } from '../ipos/ipo-timeline-scheduler.service';
 import { UserEntitlementService } from '../user/user-entitlement.service';
+import { UserFeedbackService } from '../user/user-feedback.service';
 import { ProPlanService } from '../pro-plan/pro-plan.service';
 import * as vm from 'vm';
 
@@ -130,6 +131,20 @@ describe('ConsoleController', () => {
         { provide: IpoGuruService, useValue: ipoGuruService },
         { provide: IpoTimelineSchedulerService, useValue: timelineSchedulerService },
         { provide: UserEntitlementService, useValue: userEntitlementService },
+        {
+          provide: UserFeedbackService,
+          useValue: {
+            listFeedback: jest.fn().mockResolvedValue({
+              items: [],
+              total: 0,
+              page: 1,
+              limit: 20,
+              totalPages: 1,
+              counts: { total: 0, open: 0, resolved: 0 },
+            }),
+            updateFeedback: jest.fn().mockResolvedValue({ id: 'fb-1', status: 'RESOLVED' }),
+          },
+        },
         { provide: ProPlanService, useValue: proPlanService },
         {
           provide: ConfigService,

@@ -53,6 +53,11 @@ import { IpoGuruService } from '../ipo-guru/ipo-guru.service';
 import { IpoGuruV1Ipo } from '../ipo-guru/ipo-guru.types';
 import { IpoTimelineSchedulerService } from '../ipos/ipo-timeline-scheduler.service';
 import { UserEntitlementService } from '../user/user-entitlement.service';
+import { UserFeedbackService } from '../user/user-feedback.service';
+import {
+  feedbackListQuerySchema,
+  updateFeedbackBodySchema,
+} from '../user/dto/user-feedback.dto';
 import { ProPlanService } from '../pro-plan/pro-plan.service';
 import {
   createProPlanSchema,
@@ -71,6 +76,7 @@ export class ConsoleController {
     private readonly ipoGuruService: IpoGuruService,
     private readonly ipoTimelineSchedulerService: IpoTimelineSchedulerService,
     private readonly userEntitlementService: UserEntitlementService,
+    private readonly userFeedbackService: UserFeedbackService,
     private readonly proPlanService: ProPlanService,
     private readonly configService: ConfigService<Env, true>,
   ) {}
@@ -854,6 +860,31 @@ export class ConsoleController {
   @Post('api/pro-plans/:id/archive')
   async archiveProPlan(@Param('id') id: string) {
     return this.proPlanService.archivePlan(id);
+  }
+
+  // ==========================================
+  // USER FEEDBACK ENDPOINTS
+  // ==========================================
+
+  /**
+   * Lists user feedback / support messages submitted from the mobile app.
+   */
+  @Get('api/feedback')
+  async listFeedback(@Query() query: Record<string, unknown>) {
+    const validated = feedbackListQuerySchema.parse(query);
+    return this.userFeedbackService.listFeedback(validated);
+  }
+
+  /**
+   * Updates feedback status (OPEN / RESOLVED) and optional admin note.
+   */
+  @Patch('api/feedback/:id')
+  async updateFeedback(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const validated = updateFeedbackBodySchema.parse(body);
+    return this.userFeedbackService.updateFeedback(id, validated);
   }
 }
 

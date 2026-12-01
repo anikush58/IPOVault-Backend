@@ -1037,3 +1037,28 @@ model ProPlanBenefit {
   @@index([planId, displayOrder])
   @@map("pro_plan_benefits")
 }
+
+enum FeedbackStatus {
+  OPEN
+  RESOLVED
+}
+
+model UserFeedback {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String         @map("user_id")
+  email         String?
+  message       String         @db.Text
+  platform      String?
+  appVersion    String?        @map("app_version")
+  isLaunchPromo Boolean        @default(false) @map("is_launch_promo")
+  status        FeedbackStatus @default(OPEN)
+  adminNote     String?        @map("admin_note") @db.Text
+  resolvedAt    DateTime?      @map("resolved_at") @db.Timestamptz(6)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+  @@map("user_feedback")
+}

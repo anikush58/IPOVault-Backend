@@ -6,6 +6,7 @@ import { AdminIpoService } from '../admin/admin-ipo.service';
 import { IpoGuruService } from '../ipo-guru/ipo-guru.service';
 import { IpoTimelineSchedulerService } from '../ipos/ipo-timeline-scheduler.service';
 import { UserEntitlementService } from '../user/user-entitlement.service';
+import { UserFeedbackService } from '../user/user-feedback.service';
 import { ProPlanService } from '../pro-plan/pro-plan.service';
 import { ConsoleEnabledGuard } from './console.guard';
 import { renderConsoleHtml } from './console.ui';
@@ -116,6 +117,13 @@ describe('Phase 34.3A — Manual IPO Console Workflow & Reset Safety', () => {
             listUsers: jest.fn().mockResolvedValue({ users: [], total: 0 }),
             getUserDetail: jest.fn().mockResolvedValue({ uid: 'u1' }),
             updateUserEntitlement: jest.fn().mockResolvedValue({ success: true }),
+          },
+        },
+        {
+          provide: UserFeedbackService,
+          useValue: {
+            listFeedback: jest.fn().mockResolvedValue({ items: [], total: 0, page: 1, limit: 20, totalPages: 1, counts: { total: 0, open: 0, resolved: 0 } }),
+            updateFeedback: jest.fn().mockResolvedValue({ id: 'fb-1', status: 'RESOLVED' }),
           },
         },
         { provide: ConfigService, useValue: { get: () => true } },

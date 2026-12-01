@@ -14,10 +14,13 @@ import {
 import { Response } from 'express';
 import { UserService } from './user.service';
 import { UserEntitlementService } from './user-entitlement.service';
+import { UserFeedbackService } from './user-feedback.service';
 import { syncPansBodySchema } from './dto/sync-pans.dto';
+import { submitFeedbackBodySchema } from './dto/user-feedback.dto';
 import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { AuthenticatedUser } from '../auth/auth.types';
 
 @Controller('user')
 @UseGuards(FirebaseAuthGuard)
@@ -25,6 +28,7 @@ export class UserController {
   constructor(
     private readonly userService: UserService,
     private readonly userEntitlementService: UserEntitlementService,
+    private readonly userFeedbackService: UserFeedbackService,
   ) {}
 
   /**
@@ -35,6 +39,23 @@ export class UserController {
   @HttpCode(HttpStatus.OK)
   async getMyEntitlement(@CurrentUser('uid') userId: string) {
     return this.userEntitlementService.getEntitlement(userId);
+  }
+
+  /**
+   * Submits in-app feedback or support messages from authenticated mobile users.
+   */
+  @Post('feedback')
+  @HttpCode(HttpStatus.CREATED)
+  async submitFeedback(
+    @Body() body: unknown,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const validated = submitFeedbackBodySchema.parse(body);
+    return this.userFeedbackService.submitFeedback(
+      user.uid,
+      user.email,
+      validated,
+    );
   }
 
   @Post('pans/sync')

@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AdminUserController } from './admin-user.controller';
 import { UserEntitlementService } from '../user/user-entitlement.service';
+import { UserFeedbackService } from '../user/user-feedback.service';
 import { AdminGuard } from './admin.guard';
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { UserController } from '../user/user.controller';
@@ -30,6 +31,14 @@ describe('AdminUserController & UserController Authorization', () => {
       providers: [
         { provide: UserEntitlementService, useValue: entitlementServiceMock },
         { provide: UserService, useValue: {} },
+        {
+          provide: UserFeedbackService,
+          useValue: {
+            submitFeedback: jest.fn(),
+            listFeedback: jest.fn(),
+            updateFeedback: jest.fn(),
+          },
+        },
       ],
     })
       .overrideGuard(AdminGuard)

@@ -1528,6 +1528,11 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
           <span>Pro Plans</span>
           <span class="nav-badge" id="nav-pro-plans-count" style="margin-left:auto; font-size:11px; padding:2px 7px; border-radius:10px; background:rgba(99,102,241,0.15); color:#6366F1; font-weight:700;"></span>
         </button>
+        <button class="nav-item" id="nav-btn-feedback" title="User Feedback &amp; Messages" onclick="switchTab('feedback')">
+          <i data-feather="message-square"></i>
+          <span>User Feedback</span>
+          <span class="nav-badge" id="nav-feedback-open-count" style="margin-left:auto; font-size:11px; padding:2px 7px; border-radius:10px; background:rgba(245,158,11,0.16); color:#F59E0B; font-weight:700;"></span>
+        </button>
       </nav>
 
 
@@ -2854,6 +2859,130 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
           </div>
         </div>
 
+        <!-- 10B. USER FEEDBACK & MESSAGES TAB -->
+        <div id="tab-feedback" class="section-view">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
+            <div>
+              <div style="font-weight:700; font-size:18px; color:var(--text-main); margin-bottom:4px;">User Feedback &amp; Messages</div>
+              <div style="font-size:12px; color:var(--text-muted);">
+                Review in-app feedback sent from mobile users, check device context, and mark items resolved.
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+              <button class="btn-secondary" onclick="loadFeedback(feedbackCurrentPage)">
+                <i data-feather="refresh-cw"></i>
+                <span>Refresh Feedback</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Stats KPI Grid -->
+          <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:20px;">
+            <div class="stat-card" style="padding:14px 16px;">
+              <div class="stat-title">Total Messages</div>
+              <div class="stat-value" id="stat-feedback-total" style="font-size:24px; font-weight:700; color:var(--text-main);">0</div>
+            </div>
+            <div class="stat-card" style="padding:14px 16px;">
+              <div class="stat-title">Open</div>
+              <div class="stat-value" id="stat-feedback-open" style="font-size:24px; font-weight:700; color:#F59E0B;">0</div>
+            </div>
+            <div class="stat-card" style="padding:14px 16px;">
+              <div class="stat-title">Resolved</div>
+              <div class="stat-value" id="stat-feedback-resolved" style="font-size:24px; font-weight:700; color:#10B981;">0</div>
+            </div>
+          </div>
+
+          <!-- Filter & Search Toolbar -->
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; background:var(--bg-surface); border:1px solid var(--border-color); border-radius:10px; padding:12px 16px;">
+            <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:260px;">
+              <div style="position:relative; flex:1;">
+                <i data-feather="search" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--text-muted);"></i>
+                <input
+                  type="text"
+                  id="feedback-search-input"
+                  placeholder="Search by message, email, or UID..."
+                  oninput="debounceFeedbackSearch()"
+                  style="width:100%; padding:8px 12px 8px 36px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:13px; outline:none;"
+                />
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-size:12px; color:var(--text-muted); font-weight:600;">Status:</span>
+                <select id="feedback-status-filter" onchange="loadFeedback(1)" style="padding:6px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; font-weight:600; cursor:pointer;">
+                  <option value="ALL">All Messages</option>
+                  <option value="OPEN">Open Only</option>
+                  <option value="RESOLVED">Resolved Only</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-size:12px; color:var(--text-muted); font-weight:600;">Per Page:</span>
+                <select id="feedback-limit-filter" onchange="loadFeedback(1)" style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; font-weight:600; cursor:pointer;">
+                  <option value="10">10</option>
+                  <option value="20" selected>20</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Error State Banner -->
+          <div id="feedback-error-banner" style="display:none; margin-bottom:16px; padding:14px 18px; border-radius:10px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); color:#EF4444;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <i data-feather="alert-circle" style="width:18px; height:18px; flex-shrink:0;"></i>
+                <span id="feedback-error-text" style="font-weight:600; font-size:13px;">Failed to load feedback</span>
+              </div>
+              <button class="btn-secondary" onclick="loadFeedback(feedbackCurrentPage)" style="border-color:#EF4444; color:#EF4444; font-size:12px; padding:4px 12px; display:inline-flex; align-items:center; gap:4px;">
+                <i data-feather="refresh-cw" style="width:12px; height:12px;"></i> Retry
+              </button>
+            </div>
+          </div>
+
+          <!-- Table Container -->
+          <div style="background:var(--bg-surface); border:1px solid var(--border-color); border-radius:10px; overflow:hidden;">
+            <div class="table-responsive" style="overflow-x:auto;">
+              <table class="data-table" style="width:100%; margin-bottom:0;">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>User</th>
+                    <th>App / Device</th>
+                    <th>Message</th>
+                    <th>Status</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="feedback-table-body">
+                  <tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-muted);">Loading feedback...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Empty State -->
+            <div id="feedback-empty-state" style="display:none; text-align:center; padding:48px 16px; color:var(--text-muted);">
+              <div style="font-size:32px; margin-bottom:8px;">&#128172;</div>
+              <div style="font-weight:600; margin-bottom:4px; color:var(--text-main);">No feedback messages yet</div>
+              <div style="font-size:12px;">User submissions from Settings &rarr; Contact Support will appear here.</div>
+            </div>
+
+            <!-- Pagination Footer -->
+            <div id="feedback-pagination-bar" style="display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-top:1px solid var(--border-color); background:var(--bg-hover);">
+              <div id="feedback-pagination-info" style="font-size:12px; color:var(--text-muted); font-weight:600;">Showing 0 messages</div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <button id="feedback-prev-btn" class="btn-secondary" onclick="navigateFeedbackPage(-1)" style="padding:4px 10px; font-size:12px;" disabled>
+                  <i data-feather="chevron-left"></i> Previous
+                </button>
+                <span id="feedback-page-indicator" style="font-size:12px; font-weight:700; color:var(--text-main); padding:0 8px;">Page 1</span>
+                <button id="feedback-next-btn" class="btn-secondary" onclick="navigateFeedbackPage(1)" style="padding:4px 10px; font-size:12px;" disabled>
+                  Next <i data-feather="chevron-right"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 11. PRO PLAN MANAGEMENT TAB -->
         <div id="tab-pro-plans" class="section-view">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
@@ -3919,6 +4048,7 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
         'ipo-guru': 'IPO Guru v2 Inspector',
         'sync-logs': 'IPO Guru Sync Activity Logs',
         'users': 'User Management',
+        'feedback': 'User Feedback & Messages',
         'pro-plans': 'Pro Plan Management'
       };
       const breadcrumbEl = document.getElementById('active-breadcrumb-title');
@@ -3934,6 +4064,7 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
       if (tabId === 'ipo-guru') fetchIpoGuruStatus();
       if (tabId === 'sync-logs') loadSyncLogs(1);
       if (tabId === 'users') loadUsers(1);
+      if (tabId === 'feedback') loadFeedback(1);
       if (tabId === 'pro-plans') loadProPlans();
 
       if (window.feather) feather.replace();
@@ -9320,6 +9451,174 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
         if (window.feather) feather.replace();
       } catch (err) {
         if (container) container.innerHTML = '<div style="text-align:center; padding:32px; color:#EF4444;">Failed to load sync run items: ' + escapeHtml(err.message || String(err)) + '</div>';
+      }
+    }
+
+    // =====================================================
+    // 10B. USER FEEDBACK & MESSAGES
+    // =====================================================
+    let feedbackCurrentPage = 1;
+    let feedbackSearchTimer = null;
+
+    function debounceFeedbackSearch() {
+      if (feedbackSearchTimer) clearTimeout(feedbackSearchTimer);
+      feedbackSearchTimer = setTimeout(() => {
+        loadFeedback(1);
+      }, 300);
+    }
+
+    function navigateFeedbackPage(delta) {
+      loadFeedback(feedbackCurrentPage + delta);
+    }
+
+    async function loadFeedback(page = 1) {
+      feedbackCurrentPage = Math.max(1, page);
+      const statusSelect = document.getElementById('feedback-status-filter');
+      const statusFilter = statusSelect ? statusSelect.value : 'ALL';
+      const limitSelect = document.getElementById('feedback-limit-filter');
+      const limit = limitSelect ? parseInt(limitSelect.value, 10) || 20 : 20;
+      const searchInput = document.getElementById('feedback-search-input');
+      const searchQuery = searchInput ? searchInput.value.trim() : '';
+
+      const tableBody = document.getElementById('feedback-table-body');
+      const emptyState = document.getElementById('feedback-empty-state');
+      const errorBanner = document.getElementById('feedback-error-banner');
+      const errorText = document.getElementById('feedback-error-text');
+
+      if (errorBanner) errorBanner.style.display = 'none';
+      if (emptyState) emptyState.style.display = 'none';
+      if (tableBody) {
+        tableBody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-muted);"><i data-feather="loader" class="spin"></i> Loading feedback messages...</td></tr>';
+        if (window.feather) feather.replace();
+      }
+
+      try {
+        const url = API_BASE + '/feedback?page=' + feedbackCurrentPage + '&limit=' + limit + '&q=' + encodeURIComponent(searchQuery) + '&status=' + encodeURIComponent(statusFilter);
+        const res = await fetch(url);
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          const errMsg = (errData && (errData.message || (errData.error && errData.error.message))) || ('Failed to load feedback: HTTP ' + res.status);
+          throw new Error(errMsg);
+        }
+        const raw = await res.json();
+        const data = raw.data || raw;
+        const items = data.items || [];
+        const total = typeof data.total === 'number' ? data.total : items.length;
+        const totalPages = data.totalPages || 1;
+        const counts = data.counts || {
+          total: total,
+          open: items.filter(i => i.status === 'OPEN').length,
+          resolved: items.filter(i => i.status === 'RESOLVED').length,
+        };
+
+        const statTotal = document.getElementById('stat-feedback-total');
+        if (statTotal) statTotal.textContent = counts.total.toLocaleString();
+        const statOpen = document.getElementById('stat-feedback-open');
+        if (statOpen) statOpen.textContent = counts.open.toLocaleString();
+        const statResolved = document.getElementById('stat-feedback-resolved');
+        if (statResolved) statResolved.textContent = counts.resolved.toLocaleString();
+        const navBadge = document.getElementById('nav-feedback-open-count');
+        if (navBadge) navBadge.textContent = counts.open > 0 ? (counts.open + ' Open') : '';
+
+        const startItem = total === 0 ? 0 : (feedbackCurrentPage - 1) * limit + 1;
+        const endItem = Math.min(feedbackCurrentPage * limit, total);
+        const pagInfo = document.getElementById('feedback-pagination-info');
+        if (pagInfo) pagInfo.textContent = 'Showing ' + startItem + '-' + endItem + ' of ' + total + ' messages';
+
+        const prevBtn = document.getElementById('feedback-prev-btn');
+        if (prevBtn) prevBtn.disabled = feedbackCurrentPage <= 1;
+        const nextBtn = document.getElementById('feedback-next-btn');
+        if (nextBtn) nextBtn.disabled = feedbackCurrentPage >= totalPages;
+        const pageInd = document.getElementById('feedback-page-indicator');
+        if (pageInd) pageInd.textContent = 'Page ' + feedbackCurrentPage + ' of ' + totalPages;
+
+        if (!tableBody) return;
+        if (items.length === 0) {
+          tableBody.innerHTML = '';
+          if (emptyState) emptyState.style.display = 'block';
+          return;
+        }
+        if (emptyState) emptyState.style.display = 'none';
+
+        let html = '';
+        for (const item of items) {
+          const isResolved = item.status === 'RESOLVED';
+          const statusBadge = isResolved
+            ? '<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:12px; font-size:11px; font-weight:700; background:rgba(16,185,129,0.15); color:#10B981; border:1px solid rgba(16,185,129,0.3);">Resolved</span>'
+            : '<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:12px; font-size:11px; font-weight:700; background:rgba(245,158,11,0.15); color:#F59E0B; border:1px solid rgba(245,158,11,0.3);">Open</span>';
+
+          const dateStr = item.createdAt
+            ? new Date(item.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+            : '&mdash;';
+          const shortUid = item.userId && item.userId.length > 18
+            ? (item.userId.slice(0, 8) + '...' + item.userId.slice(-5))
+            : (item.userId || '&mdash;');
+          const platformLabel = escapeHtml(item.platform || 'unknown') + (item.appVersion ? (' v' + escapeHtml(item.appVersion)) : '');
+          const promoBadge = item.isLaunchPromo
+            ? '<div style="margin-top:4px;"><span style="display:inline-block; padding:1px 6px; border-radius:8px; font-size:10px; font-weight:700; background:rgba(99,102,241,0.15); color:#6366F1;">Early Access</span></div>'
+            : '';
+
+          const nextStatus = isResolved ? 'OPEN' : 'RESOLVED';
+          const btnClass = isResolved ? 'btn-secondary' : 'btn-primary';
+          const btnStyle = isResolved
+            ? 'font-size:11px; padding:4px 10px;'
+            : 'font-size:11px; padding:4px 10px; background:#10B981; border-color:#059669; color:#FFF;';
+          const btnLabel = isResolved ? 'Reopen' : 'Mark Resolved';
+
+          html += '<tr style="border-bottom:1px solid var(--border-color); vertical-align:top;">'
+            + '<td style="padding:12px 14px; font-size:12px; color:var(--text-muted); white-space:nowrap;">' + dateStr + '</td>'
+            + '<td style="padding:12px 14px;">'
+              + '<div style="font-weight:600; font-size:13px; color:var(--text-main);">' + escapeHtml(item.email || 'No email') + '</div>'
+              + '<div style="font-family:monospace; font-size:11px; color:var(--text-muted); margin-top:2px;" title="' + escapeHtml(item.userId || '') + '">' + escapeHtml(shortUid) + '</div>'
+            + '</td>'
+            + '<td style="padding:12px 14px; font-size:12px; color:var(--text-main); white-space:nowrap;">'
+              + '<div>' + platformLabel + '</div>'
+              + promoBadge
+            + '</td>'
+            + '<td style="padding:12px 14px; font-size:13px; color:var(--text-main); max-width:440px; white-space:pre-wrap; word-break:break-word; line-height:1.45;">' + escapeHtml(item.message || '') + '</td>'
+            + '<td style="padding:12px 14px; white-space:nowrap;">' + statusBadge + '</td>'
+            + '<td style="padding:12px 14px; text-align:right; white-space:nowrap;">'
+              + '<button class="' + btnClass + '" style="' + btnStyle + '" data-id="' + escapeHtml(item.id) + '" data-status="' + nextStatus + '" onclick="toggleFeedbackStatus(this.dataset.id, this.dataset.status)">'
+                + btnLabel
+              + '</button>'
+            + '</td>'
+          + '</tr>';
+        }
+
+        tableBody.innerHTML = html;
+        if (window.feather) feather.replace();
+      } catch (err) {
+        console.error('loadFeedback error:', err);
+        if (emptyState) emptyState.style.display = 'none';
+        if (errorBanner) {
+          if (errorText) errorText.textContent = err.message || 'Failed to load feedback';
+          errorBanner.style.display = 'block';
+        }
+        if (tableBody) {
+          tableBody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:32px 16px; color:#EF4444;">' + escapeHtml(err.message || 'Failed to load feedback') + '</td></tr>';
+        }
+      }
+    }
+
+    async function toggleFeedbackStatus(id, nextStatus) {
+      try {
+        const res = await fetch(API_BASE + '/feedback/' + encodeURIComponent(id), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error((errData && errData.message) || ('Update failed: HTTP ' + res.status));
+        }
+        if (typeof showToast === 'function') {
+          showToast('Feedback marked as ' + (nextStatus === 'RESOLVED' ? 'Resolved' : 'Open'), 'success');
+        }
+        loadFeedback(feedbackCurrentPage);
+      } catch (err) {
+        if (typeof showToast === 'function') {
+          showToast(err.message || 'Failed to update feedback status', 'error');
+        }
       }
     }
 
