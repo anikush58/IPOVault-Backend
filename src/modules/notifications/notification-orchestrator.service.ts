@@ -33,6 +33,7 @@ export class NotificationOrchestratorService {
     ipoId?: string;
     userId?: string;
     targetUserIds?: string[];
+    eventTypes?: Array<'OPEN' | 'CLOSE' | 'LISTING'>;
   }): Promise<OrchestrationResult> {
     const result: OrchestrationResult = {
       evaluatedCount: 0,
@@ -41,8 +42,16 @@ export class NotificationOrchestratorService {
     };
 
     try {
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
       const events = await this.prisma.ipoLifecycleEvent.findMany({
-        where: options?.ipoId ? { ipoId: options.ipoId } : {},
+        where: {
+          ...(options?.ipoId ? { ipoId: options.ipoId } : {}),
+          ...(options?.eventTypes && options.eventTypes.length > 0
+            ? { eventType: { in: options.eventTypes } }
+            : {}),
+          // When scanning system-wide without an explicit ipoId, skip old historical events
+          ...(!options?.ipoId ? { eventDate: { gte: twoDaysAgo } } : {}),
+        },
         include: {
           ipo: {
             include: { company: true },
@@ -63,6 +72,11 @@ export class NotificationOrchestratorService {
       const evalDate = new Date();
 
       for (const event of events) {
+        if (!event.ipo) continue;
+        const rawPubStatus = (event.ipo as { publicationStatus?: string }).publicationStatus;
+        if (rawPubStatus && rawPubStatus !== 'PUBLISHED') {
+          continue;
+        }
         const ipoContext: IpoNotificationContext = {
           id: event.ipo.id,
           companyName: event.ipo.company.displayName || event.ipo.company.legalName,
@@ -357,7 +371,9 @@ export class NotificationOrchestratorService {
   }
 
   /**
-   * Evaluates all items within an AllotmentCheckJob.
+   * Evaluates a completed AllotmentCheckJob and emits AT MOST ONE notification per (userId, ipoId),
+   * and ONLY when >= 1 PAN/account received allotment (ALLOTTED or PARTIALLY_ALLOTTED).
+   * Suppresses all NOT_ALLOTTED and per-PAN duplicate notifications.
    */
   async processAllotmentJob(jobId: string): Promise<OrchestrationResult> {
     const totalResult: OrchestrationResult = {
@@ -369,18 +385,103 @@ export class NotificationOrchestratorService {
     try {
       const job = await this.prisma.allotmentCheckJob.findUnique({
         where: { id: jobId },
-        include: { items: true },
+        include: {
+          items: true,
+          ipo: {
+            include: { company: true },
+          },
+        },
       });
 
-      if (!job || job.items.length === 0) {
+      if (!job || !job.items || job.items.length === 0) {
         return totalResult;
       }
 
-      for (const item of job.items) {
-        const itemRes = await this.processAllotmentObservation(item.id);
-        totalResult.evaluatedCount += itemRes.evaluatedCount;
-        totalResult.createdCount += itemRes.createdCount;
-        totalResult.suppressedCount += itemRes.suppressedCount;
+      totalResult.evaluatedCount = job.items.length;
+
+      const userId = job.userId?.trim();
+      if (!userId) {
+        this.logger.debug(
+          `Allotment job ${jobId} has no associated userId (skipping notification)`,
+        );
+        return totalResult;
+      }
+
+      const ipoRecord =
+        (job as { ipo?: { id: string; symbol?: string | null; company?: { displayName?: string | null; legalName?: string | null } } }).ipo ??
+        (await this.prisma.ipo.findUnique({
+          where: { id: job.ipoId },
+          include: { company: true },
+        }));
+
+      if (!ipoRecord) {
+        return totalResult;
+      }
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipoRecord.id,
+        companyName:
+          ipoRecord.company?.displayName ||
+          ipoRecord.company?.legalName ||
+          ipoRecord.symbol ||
+          'IPO',
+        symbol: ipoRecord.symbol,
+      };
+
+      const obsContexts: AllotmentObservationContext[] = job.items.map((item) => ({
+        id: item.id,
+        jobId: job.id,
+        ipoId: ipoRecord.id,
+        status: item.status,
+        sharesApplied: item.sharesApplied,
+        sharesAllotted: item.sharesAllotted,
+        maskedId: item.maskedId,
+      }));
+
+      const summaryInput =
+        this.generator.generateJobAllotmentSummaryNotification(
+          userId,
+          ipoContext,
+          obsContexts,
+        );
+
+      if (!summaryInput) {
+        // Fallback: if automated check could not run due to CAPTCHA or unsupported registrar,
+        // emit one "IPO Allotment Out" prompt so the user knows to check manually.
+        const hasManualFallbackFailure = job.items.some(
+          (it) =>
+            it.status === 'CAPTCHA_REQUIRED' ||
+            it.status === 'REGISTRAR_UNSUPPORTED' ||
+            it.status === 'REGISTRAR_UNRESOLVED',
+        );
+        if (hasManualFallbackFailure) {
+          const outFallback = this.generator.generateAllotmentOutNotification(
+            userId,
+            ipoContext,
+          );
+          const fallbackCreated = await this.repository.createNotification(outFallback);
+          if (fallbackCreated) {
+            totalResult.createdCount = 1;
+          } else {
+            totalResult.suppressedCount = 1;
+          }
+          return totalResult;
+        }
+
+        this.logger.debug(
+          `Allotment job ${jobId} had 0 winning PANs across ${job.items.length} checks (no notification emitted)`,
+        );
+        return totalResult;
+      }
+
+      const created = await this.repository.createNotification(summaryInput);
+      if (created) {
+        totalResult.createdCount = 1;
+        this.logger.log(
+          `Generated single ALLOTTED summary notification for user ${userId} (job ${jobId}, IPO ${ipoRecord.id})`,
+        );
+      } else {
+        totalResult.suppressedCount = 1;
       }
     } catch (err: unknown) {
       this.logger.error(
@@ -398,11 +499,19 @@ export class NotificationOrchestratorService {
    *
    * Targeted delivery: Only users with an active application/investment relationship
    * (IpoInvestment, AllotmentCheckJob, or saved PAN with check log) receive this notification.
+   * When `excludeAutoCheckedProUsers` is true, Pro users who have saved PANs are excluded
+   * from "Allotment Out" because they are queued for automated checking instead and will
+   * only be notified once if >= 1 PAN wins allotment. Free/Non-Pro users only receive
+   * "Allotment Out".
    *
    * Restart & duplicate safe: Uses persistent PostgreSQL unique constraint on (userId, deduplicationKey).
    * Failure isolated: errors log diagnostics without throwing.
    */
-  async processAllotmentOutEvent(ipoId: string): Promise<OrchestrationResult> {
+  async processAllotmentOutEvent(
+    ipoId: string,
+    options?: { excludeAutoCheckedProUsers?: boolean },
+  ): Promise<OrchestrationResult> {
+    const excludeAutoCheckedPro = options?.excludeAutoCheckedProUsers ?? true;
     const result: OrchestrationResult = {
       evaluatedCount: 0,
       createdCount: 0,
@@ -483,6 +592,56 @@ export class NotificationOrchestratorService {
         return result;
       }
 
+      // Auto allotment checks run ONLY for Pro users with saved PANs (or all saved-PAN users during
+      // Launch Early Access if LAUNCH_PRO_ENABLED=true). Skip redundant "Allotment Out" alerts for
+      // auto-checked users while still notifying Free/Non-Pro users.
+      const launchProActive = process.env.LAUNCH_PRO_ENABLED === 'true';
+      if (
+        excludeAutoCheckedPro &&
+        (launchProActive ||
+          typeof (this.prisma as { userEntitlement?: { findMany?: unknown } }).userEntitlement?.findMany === 'function')
+      ) {
+        try {
+          let proUserIds: string[] = [];
+          if (launchProActive) {
+            proUserIds = Array.from(eligibleUserIds);
+          } else {
+            const proEntitlements = await this.prisma.userEntitlement.findMany({
+              where: {
+                tier: 'PRO',
+                revokedAt: null,
+                userId: { in: Array.from(eligibleUserIds) },
+              },
+              select: { userId: true },
+            });
+            proUserIds = proEntitlements
+              .map((e) => e.userId)
+              .filter((uid): uid is string => Boolean(uid));
+          }
+
+          if (proUserIds.length > 0) {
+            const proSavedPanUsers = await this.prisma.userSavedPan.findMany({
+              where: { userId: { in: proUserIds } },
+              select: { userId: true },
+              distinct: ['userId'],
+            });
+            for (const sp of proSavedPanUsers) {
+              if (sp.userId) {
+                eligibleUserIds.delete(sp.userId);
+              }
+            }
+          }
+        } catch (entitlementErr: unknown) {
+          this.logger.debug(
+            `processAllotmentOutEvent: Skipped Pro exclusion lookup (${(entitlementErr as Error)?.message || entitlementErr})`,
+          );
+        }
+      }
+
+      if (eligibleUserIds.size === 0) {
+        return result;
+      }
+
       const ipoContext: IpoNotificationContext = {
         id: ipo.id,
         companyName: ipo.company.displayName || ipo.company.legalName,
@@ -520,6 +679,111 @@ export class NotificationOrchestratorService {
   }
 
   /**
+   * Notifies active users when a new upcoming IPO is published.
+   */
+  async processIpoNewAnnouncementEvent(
+    ipoId: string,
+    openDateIso?: string,
+  ): Promise<OrchestrationResult> {
+    const result: OrchestrationResult = {
+      evaluatedCount: 0,
+      createdCount: 0,
+      suppressedCount: 0,
+    };
+
+    try {
+      const ipo = await this.prisma.ipo.findUnique({
+        where: { id: ipoId },
+        include: { company: true },
+      });
+      if (!ipo) return result;
+      if ((ipo as { publicationStatus?: string }).publicationStatus && ipo.publicationStatus !== 'PUBLISHED') {
+        return result;
+      }
+
+      const targetUsers = await this.resolveTargetUserIds();
+      if (targetUsers.length === 0) return result;
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipo.id,
+        companyName: ipo.company?.displayName || ipo.company?.legalName || ipo.symbol || 'IPO',
+        symbol: ipo.symbol,
+        status: ipo.status,
+      };
+
+      for (const userId of targetUsers) {
+        result.evaluatedCount++;
+        const input = this.generator.generateNewIpoPublishedNotification(
+          userId,
+          ipoContext,
+          openDateIso,
+        );
+        const created = await this.repository.createNotification(input);
+        if (created) result.createdCount++;
+        else result.suppressedCount++;
+      }
+    } catch (err: unknown) {
+      this.logger.error(
+        `New IPO notification orchestration failure (${ipoId}): ${(err as Error).message}`,
+        (err as Error).stack,
+      );
+    }
+
+    return result;
+  }
+
+  /**
+   * Notifies active users on the IPO's closing day ("Last Day to Apply").
+   */
+  async processIpoClosingTodayEvent(
+    ipoId: string,
+    closeDateIso: string,
+  ): Promise<OrchestrationResult> {
+    const result: OrchestrationResult = {
+      evaluatedCount: 0,
+      createdCount: 0,
+      suppressedCount: 0,
+    };
+
+    try {
+      const ipo = await this.prisma.ipo.findUnique({
+        where: { id: ipoId },
+        include: { company: true },
+      });
+      if (!ipo) return result;
+
+      const targetUsers = await this.resolveTargetUserIds();
+      if (targetUsers.length === 0) return result;
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipo.id,
+        companyName: ipo.company?.displayName || ipo.company?.legalName || ipo.symbol || 'IPO',
+        symbol: ipo.symbol,
+        status: ipo.status,
+      };
+
+      for (const userId of targetUsers) {
+        result.evaluatedCount++;
+        const input = this.generator.generateClosingTodayNotification(
+          userId,
+          ipoContext,
+          closeDateIso,
+        );
+        const created = await this.repository.createNotification(input);
+        if (created) result.createdCount++;
+        else result.suppressedCount++;
+      }
+    } catch (err: unknown) {
+      this.logger.error(
+        `Closing Today notification orchestration failure (${ipoId}): ${(err as Error).message}`,
+        (err as Error).stack,
+      );
+    }
+
+    return result;
+  }
+
+  /**
    * Resolves target user IDs for system-wide events (lifecycle, change, quality warnings).
    */
   private async resolveTargetUserIds(options?: {
@@ -534,8 +798,25 @@ export class NotificationOrchestratorService {
       return options.targetUserIds.map((u) => u.trim()).filter((u) => u !== '');
     }
 
-    // Query active system users from UserSavedPan and AllotmentCheckJob
-    const [savedPanUsers, jobUsers] = await Promise.all([
+    // Query active system users from active PushTokens, UserSavedPan, and AllotmentCheckJob
+    const pushTokenDelegate = (
+      this.prisma as unknown as {
+        userPushToken?: {
+          findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
+        };
+      }
+    ).userPushToken;
+
+    const [pushTokenUsers, savedPanUsers, jobUsers] = await Promise.all([
+      typeof pushTokenDelegate?.findMany === 'function'
+        ? pushTokenDelegate
+            .findMany({
+              where: { isActive: true },
+              select: { userId: true },
+              distinct: ['userId'],
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
       this.prisma.userSavedPan.findMany({
         select: { userId: true },
         distinct: ['userId'],
@@ -548,6 +829,9 @@ export class NotificationOrchestratorService {
     ]);
 
     const userSet = new Set<string>();
+    for (const t of pushTokenUsers) {
+      if (t.userId) userSet.add(t.userId);
+    }
     for (const u of savedPanUsers) {
       if (u.userId) userSet.add(u.userId);
     }

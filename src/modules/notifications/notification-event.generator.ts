@@ -116,6 +116,62 @@ export class NotificationEventGenerator {
   }
 
   /**
+   * Generates a push alert when a new upcoming IPO is published on the backend.
+   */
+  generateNewIpoPublishedNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    openDateIso?: string,
+  ): CreateNotificationInput {
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    return {
+      userId,
+      type: NotificationType.IPO_OPENED,
+      title: `New IPO: ${ipo.companyName}`,
+      message: openDateIso
+        ? `${ipo.companyName}${symbolText} has been announced and opens on ${openDateIso}.`
+        : `${ipo.companyName}${symbolText} has been announced.`,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol ?? null,
+        eventKind: 'NEW_IPO',
+        ...(openDateIso ? { openDate: openDateIso } : {}),
+      },
+      deduplicationKey: `new_ipo_published:${ipo.id}`,
+    };
+  }
+
+  /**
+   * Generates a "Closing Today" reminder on the IPO's final subscription day.
+   */
+  generateClosingTodayNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    closeDateIso: string,
+  ): CreateNotificationInput {
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    return {
+      userId,
+      type: NotificationType.IPO_CLOSED,
+      title: `Last Day: ${ipo.companyName}`,
+      message: `${ipo.companyName}${symbolText} closes today. Submit your application before the issue closes.`,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol ?? null,
+        eventKind: 'IPO_CLOSING_TODAY',
+        eventDate: closeDateIso,
+      },
+      deduplicationKey: `ipo_closing_today:${ipo.id}:${closeDateIso}`,
+    };
+  }
+
+  /**
    * Deterministic evaluation if eventDate is within LISTING_SOON_WINDOW_DAYS (3 days).
    */
   public isWithinListingSoonWindow(
@@ -256,6 +312,72 @@ export class NotificationEventGenerator {
         ipo.id,
         observation.id,
       ),
+    };
+  }
+
+  /**
+   * Generates ONE aggregated notification for a completed bulk allotment job.
+   * Fires ONLY when >= 1 PAN/account received allotment (ALLOTTED or PARTIALLY_ALLOTTED).
+   * Suppresses NOT_ALLOTTED, UNKNOWN, FAILED, and transient statuses.
+   * Deduplicated strictly per (userId, ipoId) — never per-PAN or per-jobItem.
+   */
+  generateJobAllotmentSummaryNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    observations: AllotmentObservationContext[],
+  ): CreateNotificationInput | null {
+    const wonObservations = observations.filter(
+      (obs) =>
+        obs.status === AllotmentResultStatus.ALLOTTED ||
+        obs.status === AllotmentResultStatus.PARTIALLY_ALLOTTED,
+    );
+
+    if (wonObservations.length === 0) {
+      return null;
+    }
+
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    const totalShares = wonObservations.reduce(
+      (sum, obs) => sum + (obs.sharesAllotted ?? 0),
+      0,
+    );
+
+    let title = 'Allotment Status: Allotted';
+    let message = `Congratulations! Allotment received for ${ipo.companyName}${symbolText}.`;
+
+    if (wonObservations.length === 1) {
+      const onlyObs = wonObservations[0];
+      if (onlyObs.status === AllotmentResultStatus.PARTIALLY_ALLOTTED) {
+        title = 'Allotment Status: Partially Allotted';
+        message = `Partial allotment received for ${ipo.companyName}${symbolText} (${onlyObs.sharesAllotted ?? 'N/A'} shares).`;
+      } else {
+        title = 'Allotment Status: Allotted';
+        message = `Congratulations! Allotment received for ${ipo.companyName}${symbolText} (${onlyObs.sharesAllotted ?? 'N/A'} shares).`;
+      }
+    } else {
+      title = 'Allotment Status: Allotted';
+      message = `Congratulations! Allotment received across ${wonObservations.length} accounts for ${ipo.companyName}${symbolText}${totalShares > 0 ? ` (${totalShares} shares)` : ''}.`;
+    }
+
+    return {
+      userId,
+      type: NotificationType.ALLOTTED_RESULT_AVAILABLE,
+      title,
+      message,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol,
+        status:
+          wonObservations.length === 1
+            ? wonObservations[0].status
+            : AllotmentResultStatus.ALLOTTED,
+        allottedCount: wonObservations.length,
+        totalSharesAllotted: totalShares,
+      },
+      deduplicationKey: buildAllotmentResultDeduplicationKey(ipo.id),
     };
   }
 

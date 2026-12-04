@@ -763,6 +763,30 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       expect(count).toBe(0);
       expect(allotmentJobServiceMock.createJob).not.toHaveBeenCalled();
     });
+
+    it('10d. should ONLY queue automatic allotment checks for active PRO users (excluding Free/Non-Pro users)', async () => {
+      prismaMock.userSavedPan.findMany.mockResolvedValue([
+        { userId: 'pro-user-1' },
+        { userId: 'free-user-1' },
+        { userId: 'revoked-pro-1' },
+      ]);
+      prismaMock.ipoInvestment.findMany.mockResolvedValue([
+        { brokerAccount: { userId: 'free-user-1' } },
+      ]);
+      prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
+      (prismaMock as any).userEntitlement = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'pro-user-1' }]),
+      };
+
+      const count = await service.triggerAutomaticUserAllotmentChecks('ipo-pro-only');
+      expect(count).toBe(1);
+      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledTimes(1);
+      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+        { ipoId: 'ipo-pro-only', identifierType: AllotmentIdentifierType.PAN },
+        'pro-user-1',
+        { priority: 10, delayMs: 30_000 },
+      );
+    });
   });
 
   describe('Transition 5: ALLOTMENT_COMPLETED -> LISTED (at 10:00 AM IST on listing date)', () => {

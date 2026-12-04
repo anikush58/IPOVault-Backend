@@ -75,9 +75,11 @@ export function buildIpoDataQualityWarningDeduplicationKey(
 
 export function buildAllotmentResultDeduplicationKey(
   ipoId: string,
-  jobItemId: string,
+  jobItemId?: string,
 ): string {
-  return `allotment_result:${ipoId}:${jobItemId}`;
+  return jobItemId
+    ? `allotment_result:${ipoId}:${jobItemId}`
+    : `allotment_result:${ipoId}`;
 }
 
 export function buildIpoAllotmentOutDeduplicationKey(ipoId: string): string {

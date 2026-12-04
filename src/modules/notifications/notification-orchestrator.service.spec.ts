@@ -403,6 +403,187 @@ describe('NotificationOrchestratorService Unit Tests (Phase 29.3)', () => {
       expect(res.createdCount).toBe(0);
       expect(mockRepository.createNotification).not.toHaveBeenCalled();
     });
+
+    it('S1. processAllotmentJob emits AT MOST 1 summary notification when 29 PANs include >=1 allotment (never per-PAN or NOT_ALLOTTED)', async () => {
+      const items = [
+        ...Array.from({ length: 26 }, (_, idx) => ({
+          id: `item-loss-${idx}`,
+          jobId: 'job-29',
+          status: AllotmentResultStatus.NOT_ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 0,
+          maskedId: `LOSS${idx}****A`,
+        })),
+        {
+          id: 'item-win-1',
+          jobId: 'job-29',
+          status: AllotmentResultStatus.ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 100,
+          maskedId: 'WIN01****A',
+        },
+        {
+          id: 'item-win-2',
+          jobId: 'job-29',
+          status: AllotmentResultStatus.PARTIALLY_ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 50,
+          maskedId: 'WIN02****B',
+        },
+        {
+          id: 'item-win-3',
+          jobId: 'job-29',
+          status: AllotmentResultStatus.ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 100,
+          maskedId: 'WIN03****C',
+        },
+      ];
+
+      mockPrismaService.allotmentCheckJob.findUnique.mockResolvedValue({
+        id: 'job-29',
+        userId: 'user-123',
+        ipoId: mockIpo.id,
+        ipo: mockIpo,
+        items,
+      });
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-summary-1' });
+
+      const res = await service.processAllotmentJob('job-29');
+
+      expect(res.evaluatedCount).toBe(29);
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledTimes(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-123',
+          type: NotificationType.ALLOTTED_RESULT_AVAILABLE,
+          deduplicationKey: `allotment_result:${mockIpo.id}`,
+          message: expect.stringContaining('3 accounts'),
+        }),
+      );
+    });
+
+    it('S2. processAllotmentJob emits 0 notifications when all 29 PANs are NOT_ALLOTTED', async () => {
+      const items = Array.from({ length: 29 }, (_, idx) => ({
+        id: `item-loss-${idx}`,
+        jobId: 'job-all-loss',
+        status: AllotmentResultStatus.NOT_ALLOTTED,
+        sharesApplied: 100,
+        sharesAllotted: 0,
+        maskedId: `LOSS${idx}****A`,
+      }));
+
+      mockPrismaService.allotmentCheckJob.findUnique.mockResolvedValue({
+        id: 'job-all-loss',
+        userId: 'user-123',
+        ipoId: mockIpo.id,
+        ipo: mockIpo,
+        items,
+      });
+
+      const res = await service.processAllotmentJob('job-all-loss');
+
+      expect(res.evaluatedCount).toBe(29);
+      expect(res.createdCount).toBe(0);
+      expect(mockRepository.createNotification).not.toHaveBeenCalled();
+    });
+
+    it('S3. processAllotmentOutEvent excludes auto-checked Pro users with saved PANs while notifying Free users', async () => {
+      (mockPrismaService as any).ipoInvestment = { findMany: jest.fn().mockResolvedValue([]) };
+      (mockPrismaService as any).allotmentCheckLog = { findMany: jest.fn().mockResolvedValue([]) };
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        status: 'ALLOTMENT_COMPLETED',
+        allotmentResultAvailableAt: new Date(),
+      });
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([
+        { userId: 'pro-user-1' },
+        { userId: 'free-user-1' },
+      ]);
+      (mockPrismaService as any).userEntitlement = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'pro-user-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([
+        { userId: 'pro-user-1' },
+      ]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-free-only' });
+
+      const res = await service.processAllotmentOutEvent(mockIpo.id, {
+        excludeAutoCheckedProUsers: true,
+      });
+
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledTimes(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'free-user-1',
+          title: 'IPO Allotment Out',
+        }),
+      );
+    });
+
+    it('S4. processAllotmentJob falls back to 1 IPO Allotment Out prompt if job failed due to CAPTCHA_REQUIRED', async () => {
+      mockPrismaService.allotmentCheckJob.findUnique.mockResolvedValue({
+        id: 'job-captcha-1',
+        userId: 'pro-user-1',
+        ipoId: mockIpo.id,
+        ipo: mockIpo,
+        items: [
+          {
+            id: 'item-captcha-1',
+            jobId: 'job-captcha-1',
+            status: AllotmentResultStatus.CAPTCHA_REQUIRED,
+            maskedId: 'ABCDE****F',
+          },
+        ],
+      });
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-captcha-fallback' });
+
+      const res = await service.processAllotmentJob('job-captcha-1');
+
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'pro-user-1',
+          title: 'IPO Allotment Out',
+          deduplicationKey: `ipo_allotment_out:${mockIpo.id}`,
+        }),
+      );
+    });
+
+    it('S5. processIpoNewAnnouncementEvent & processIpoClosingTodayEvent notify active push token users too', async () => {
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        publicationStatus: 'PUBLISHED',
+      });
+      (mockPrismaService as any).userPushToken = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'push-only-user-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([]);
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-lifecycle-1' });
+
+      const resNew = await service.processIpoNewAnnouncementEvent(mockIpo.id, '2026-12-10');
+      expect(resNew.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'push-only-user-1',
+          title: `New IPO: ${mockIpo.company.displayName}`,
+          deduplicationKey: `new_ipo_published:${mockIpo.id}`,
+        }),
+      );
+
+      const resClose = await service.processIpoClosingTodayEvent(mockIpo.id, '2026-12-12');
+      expect(resClose.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'push-only-user-1',
+          title: `Last Day: ${mockIpo.company.displayName}`,
+          deduplicationKey: `ipo_closing_today:${mockIpo.id}:2026-12-12`,
+        }),
+      );
+    });
   });
 
   describe('T. Failure Isolation', () => {

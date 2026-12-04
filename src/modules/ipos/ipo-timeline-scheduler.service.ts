@@ -334,6 +334,7 @@ export class IpoTimelineSchedulerService
       listedCount: 0,
       listingPriceCount: 0,
     };
+    const todayStr = getNowInIST(now).dateStr;
 
     const ipos = await this.prisma.ipo.findMany({
       where: {
@@ -389,6 +390,24 @@ export class IpoTimelineSchedulerService
       const listingDateStr = eventsMap.get(LifecycleEventType.LISTING);
 
       // =========================================================================
+      // 0. Newly Published Upcoming IPO -> Push Announcement (within 24h of creation)
+      // =========================================================================
+      if (
+        currentStatus === IpoStatus.UPCOMING &&
+        openDateStr &&
+        openDateStr > todayStr
+      ) {
+        const createdAtMs = (ipo as { createdAt?: Date | string }).createdAt
+          ? new Date((ipo as { createdAt: Date | string }).createdAt).getTime()
+          : 0;
+        if (createdAtMs > 0 && now.getTime() - createdAtMs <= 24 * 60 * 60 * 1000) {
+          this.notificationOrchestrator
+            ?.processIpoNewAnnouncementEvent?.(ipo.id, openDateStr)
+            ?.catch(() => {});
+        }
+      }
+
+      // =========================================================================
       // 1. UPCOMING -> OPEN / LIVE_NOW (at opening date 12:00 AM / 00:00:00 IST)
       // =========================================================================
       if (currentStatus === IpoStatus.UPCOMING && openDateStr) {
@@ -408,6 +427,9 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) UPCOMING -> OPEN (LIVE_NOW)`,
             );
+            this.notificationOrchestrator
+              ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['OPEN'] })
+              ?.catch(() => {});
           }
         }
       }
@@ -436,6 +458,9 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) -> CLOSING_TODAY`,
             );
+            this.notificationOrchestrator
+              ?.processIpoClosingTodayEvent?.(ipo.id, closeDateStr)
+              ?.catch(() => {});
           }
         }
       }
@@ -574,24 +599,8 @@ export class IpoTimelineSchedulerService
                   `[Timeline Allotment Check] Confirmed allotment results live for IPO '${ipo.company.displayName}' (${ipo.id}) on registrar '${checkDetail.adapterCode || 'UNKNOWN'}' (code: '${checkDetail.discoveredCode}'). Transitioned to ALLOTMENT_COMPLETED (ALLOTMENT_OUT)`,
                 );
 
-                // EVENT A: IPO Allotment Out notification (exactly once)
-                if (this.notificationOrchestrator) {
-                  this.notificationOrchestrator
-                    .processAllotmentOutEvent(ipo.id)
-                    .catch((notifErr: unknown) => {
-                      this.logger.error(
-                        `Failed to orchestrate allotment out notification for IPO ${ipo.id} (isolated): ${(notifErr as Error)?.message || notifErr}`,
-                      );
-                    });
-                }
-
-                // AUTOMATIC USER ALLOTMENT CHECKS & EVENT B
-                this.triggerAutomaticUserAllotmentChecks(ipo.id)
-                  .catch((checkErr: unknown) => {
-                    this.logger.error(
-                      `Failed to trigger automatic user allotment checks for IPO ${ipo.id} (isolated): ${(checkErr as Error)?.message || checkErr}`,
-                    );
-                  });
+                // Coordinate Allotment Out (Free users) + Pro-only automatic allotment checks
+                this.dispatchAllotmentOutAndAutoChecks(ipo.id);
               }
             } else if (checkDetail.reason === 'not_in_dropdown') {
               if (prevReason !== 'not_in_dropdown') {
@@ -625,8 +634,21 @@ export class IpoTimelineSchedulerService
       }
 
       // =========================================================================
-      // 6. ALLOTMENT_COMPLETED / LISTING_PENDING -> LISTED (at listing date 10:00:00 IST)
+      // 6. ALLOTMENT_COMPLETED / LISTING_PENDING -> LISTED (at listing date 10:00 AM IST)
+      // Also notify "Listing Soon" 1 day before / on listing day while awaiting listing
       // =========================================================================
+      if (
+        (currentStatus === IpoStatus.ALLOTMENT_COMPLETED ||
+          currentStatus === IpoStatus.LISTING_PENDING) &&
+        listingDateStr &&
+        listingDateStr >= todayStr &&
+        listingDateStr <= addDaysToDateStr(todayStr, 1)
+      ) {
+        this.notificationOrchestrator
+          ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['LISTING'] })
+          ?.catch(() => {});
+      }
+
       if (
         (currentStatus === IpoStatus.ALLOTMENT_COMPLETED ||
           currentStatus === IpoStatus.LISTING_PENDING) &&
@@ -1562,24 +1584,8 @@ export class IpoTimelineSchedulerService
             `[Manual Allotment Check] Confirmed allotment results live for IPO '${ipo.company.displayName}' (${ipo.id}). Transitioned to ALLOTMENT_COMPLETED (ALLOTMENT_OUT)`,
           );
 
-          // EVENT A: IPO Allotment Out notification
-          if (this.notificationOrchestrator) {
-            this.notificationOrchestrator
-              .processAllotmentOutEvent(ipo.id)
-              .catch((notifErr: unknown) => {
-                this.logger.error(
-                  `Failed to orchestrate allotment out notification for IPO ${ipo.id} (isolated): ${(notifErr as Error)?.message || notifErr}`,
-                );
-              });
-          }
-
-          // AUTOMATIC USER ALLOTMENT CHECKS & EVENT B
-          this.triggerAutomaticUserAllotmentChecks(ipo.id)
-            .catch((checkErr: unknown) => {
-              this.logger.error(
-                `Failed to trigger automatic user allotment checks for IPO ${ipo.id} (isolated): ${(checkErr as Error)?.message || checkErr}`,
-              );
-            });
+          // Coordinate Allotment Out (Free users) + Pro-only automatic allotment checks
+          this.dispatchAllotmentOutAndAutoChecks(ipo.id);
         }
         results.push({
           id: ipo.id,
@@ -1602,11 +1608,35 @@ export class IpoTimelineSchedulerService
     };
   }
 
+  private dispatchAllotmentOutAndAutoChecks(ipoId: string): void {
+    if (this.notificationOrchestrator) {
+      const promise = this.allotmentJobService
+        ? this.notificationOrchestrator.processAllotmentOutEvent(ipoId)
+        : this.notificationOrchestrator.processAllotmentOutEvent(ipoId, {
+            excludeAutoCheckedProUsers: false,
+          });
+      promise.catch((notifErr: unknown) => {
+        this.logger.error(
+          `Failed to orchestrate allotment out notification for IPO ${ipoId} (isolated): ${(notifErr as Error)?.message || notifErr}`,
+        );
+      });
+    }
+
+    this.triggerAutomaticUserAllotmentChecks(ipoId).catch(
+      (checkErr: unknown) => {
+        this.logger.error(
+          `Failed to trigger automatic user allotment checks for IPO ${ipoId} (isolated): ${(checkErr as Error)?.message || checkErr}`,
+        );
+      },
+    );
+  }
+
   /**
-   * Automatically discovers users with applications or saved PANs for an IPO
+   * Automatically discovers PRO users with applications or saved PANs for an IPO
    * and queues background allotment checks in two waves upon ALLOTMENT_OUT:
-   * - Wave 1 (immediate, high priority): users with Applied/ACTIVE applications or IpoInvestment records for this ipoId.
-   * - Wave 2 (staggered delayed batches, low priority): remaining UserSavedPan owners.
+   * - Free / Non-Pro users are excluded and receive only the "Allotment Out" alert.
+   * - Wave 1 (immediate, high priority): PRO users with Applied/ACTIVE applications or IpoInvestment records for this ipoId.
+   * - Wave 2 (staggered delayed batches, low priority): remaining PRO UserSavedPan owners.
    *
    * Idempotent & Duplicate protected: Checks for recent jobs in last 24h.
    * Failure isolated: Errors log diagnostics without failing caller.
@@ -1678,10 +1708,46 @@ export class IpoTimelineSchedulerService
         return 0;
       }
 
+      const allCandidateUserIds = Array.from(
+        new Set([...wave1UserIds, ...wave2UserIds]),
+      );
+
+      // Enforce Pro-only automatic allotment checks when userEntitlement delegate is present
+      // (unless LAUNCH_PRO_ENABLED=true in backend env during Phase 1 Early Access)
+      let proUserIdSet: Set<string> | null = null;
+      const launchProActive = process.env.LAUNCH_PRO_ENABLED === 'true';
+      const entitlementDelegate = (
+        this.prisma as unknown as {
+          userEntitlement?: {
+            findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
+          };
+        }
+      ).userEntitlement;
+      if (
+        !launchProActive &&
+        typeof entitlementDelegate?.findMany === 'function' &&
+        allCandidateUserIds.length > 0
+      ) {
+        const proRows = await entitlementDelegate.findMany({
+          where: {
+            tier: 'PRO',
+            revokedAt: null,
+            userId: { in: allCandidateUserIds },
+          },
+          select: { userId: true },
+        });
+        proUserIdSet = new Set(
+          proRows.map((r) => r.userId?.trim()).filter(Boolean) as string[],
+        );
+      }
+
       const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const filterEligibleUsers = async (userIds: Set<string>): Promise<string[]> => {
         const eligible: string[] = [];
         for (const userId of userIds) {
+          if (proUserIdSet && !proUserIdSet.has(userId)) {
+            continue;
+          }
           const existingJob = await this.prisma.allotmentCheckJob.findFirst({
             where: {
               ipoId,
