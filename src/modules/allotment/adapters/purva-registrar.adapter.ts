@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllotmentIdentifierType,
   AllotmentStatus,
@@ -8,6 +8,10 @@ import {
 import { maskIdentifier } from '../allotment.utils';
 import { BaseRegistrarAdapter } from './base-registrar.adapter';
 import { matchRegistrarCompany } from '../allotment.matching';
+import { RedisService } from '../../../redis/redis.service';
+
+const PURVA_REDIS_COMPANY_LIST_KEY = 'registrar:companies:PURVA';
+const PURVA_COMPANY_LIST_TTL_MS = 210_000;
 
 export interface PurvaCompanyOption {
   code: string;
@@ -26,9 +30,13 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
 
   private readonly logger = new Logger(PurvaRegistrarAdapter.name);
 
-  // Cached company list with 10-minute TTL
+  // Cached company list with 3.5-minute TTL
   private cachedCompanies: PurvaCompanyOption[] | null = null;
   private cacheExpiry: number = 0;
+
+  constructor(@Optional() private readonly redisService?: RedisService) {
+    super();
+  }
 
   async checkAllotment(
     request: CheckAllotmentRequest,
@@ -135,6 +143,17 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       return this.cachedCompanies;
     }
 
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisCached = await this.redisService.getJson<PurvaCompanyOption[]>(
+        PURVA_REDIS_COMPANY_LIST_KEY,
+      );
+      if (Array.isArray(redisCached) && redisCached.length > 0) {
+        this.cachedCompanies = redisCached;
+        this.cacheExpiry = now + PURVA_COMPANY_LIST_TTL_MS;
+        return redisCached;
+      }
+    }
+
     const baseUrl =
       process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
     const response = await this.fetchWithRetry(
@@ -158,7 +177,14 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + 210_000; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = now + PURVA_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      if (this.redisService?.isAvailable()) {
+        void this.redisService.setJson(
+          PURVA_REDIS_COMPANY_LIST_KEY,
+          companies,
+          PURVA_COMPANY_LIST_TTL_MS,
+        );
+      }
     }
 
     return companies;
@@ -206,10 +232,13 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
     const baseUrl =
       process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
     const targetUrl = `${baseUrl}/investor-service/ipo-query`;
+    // Pin a single sticky proxy IP across Step 1 (CSRF GET), Step 2 (POST), and Step 3 (PRG redirect GET)
+    const dispatcher = this.createStickyDispatcher(request);
 
     // Step 1: Obtain CSRF token and cookie from initial GET
     const initResponse = await this.fetchWithRetry(targetUrl, {
       method: 'GET',
+      dispatcher,
       headers: {
         Referer: `${baseUrl}/`,
       },
@@ -253,6 +282,7 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
 
     const searchResponse = await this.fetchWithRetry(targetUrl, {
       method: 'POST',
+      dispatcher,
       headers: postHeaders,
       body: searchParams.toString(),
       redirect: 'manual',
@@ -320,6 +350,7 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
 
       const redirectResponse = await this.fetchWithRetry(fullRedirectUrl, {
         method: 'GET',
+        dispatcher,
         headers: {
           Referer: targetUrl,
           ...(combinedCookies ? { Cookie: combinedCookies } : {}),

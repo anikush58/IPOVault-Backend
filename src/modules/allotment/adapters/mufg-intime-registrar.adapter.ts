@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
 import {
   AllotmentIdentifierType,
@@ -18,6 +18,9 @@ import {
   deduplicateCategoryRecords,
   deriveOverallAllotment,
 } from '../allotment-category.utils';
+import { RedisService } from '../../../redis/redis.service';
+
+const MUFG_REDIS_COMPANY_LIST_KEY = 'registrar:companies:MUFG_INTIME';
 
 interface MufgCompanyListItem {
   clientid: string;
@@ -51,6 +54,10 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
   } | null = null;
   private inFlightCompanyListPromise: Promise<MufgCompanyListItem[]> | null =
     null;
+
+  constructor(@Optional() private readonly redisService?: RedisService) {
+    super();
+  }
 
   async checkAllotment(
     request: CheckAllotmentRequest,
@@ -153,11 +160,14 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<Record<string, unknown>> {
     const baseHost =
       process.env.MUFG_INTIME_BASE_URL || 'https://in.mpms.mufg.com';
+    // Pin a single sticky proxy IP across Step 1 (generateToken) and Step 3 (SearchOnPan)
+    const dispatcher = this.createStickyDispatcher(request);
 
     // Step 1: generateToken
     const tokenUrl = `${baseHost}/Initial_Offer/IPO.aspx/generateToken`;
     const tokenResponse = await this.fetchWithRetry(tokenUrl, {
       method: 'POST',
+      dispatcher,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         Accept: 'application/json, text/javascript, */*; q=0.01',
@@ -222,6 +232,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
 
     const response = await this.fetchWithRetry(searchUrl, {
       method: 'POST',
+      dispatcher,
       headers,
       body: JSON.stringify(payload),
     });
@@ -631,6 +642,16 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       this.cachedCompanyList = null;
     }
 
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisCached = await this.redisService.getJson<MufgCompanyListItem[]>(
+        MUFG_REDIS_COMPANY_LIST_KEY,
+      );
+      if (Array.isArray(redisCached) && redisCached.length > 0) {
+        this.cachedCompanyList = { items: redisCached, fetchedAt: Date.now() };
+        return [...redisCached];
+      }
+    }
+
     if (!forceRefresh && this.inFlightCompanyListPromise) {
       return this.inFlightCompanyListPromise;
     }
@@ -684,6 +705,13 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
         items: list,
         fetchedAt: Date.now(),
       };
+      if (this.redisService?.isAvailable()) {
+        void this.redisService.setJson(
+          MUFG_REDIS_COMPANY_LIST_KEY,
+          list,
+          this.getCompanyListCacheTtlMs(),
+        );
+      }
     }
 
     return [...list];

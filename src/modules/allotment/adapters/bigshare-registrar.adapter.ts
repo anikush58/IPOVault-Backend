@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllotmentIdentifierType,
   AllotmentStatus,
@@ -14,6 +14,10 @@ import {
   deduplicateCategoryRecords,
   deriveOverallAllotment,
 } from '../allotment-category.utils';
+import { RedisService } from '../../../redis/redis.service';
+
+const BIGSHARE_REDIS_COMPANY_LIST_KEY = 'registrar:companies:BIGSHARE';
+const BIGSHARE_COMPANY_LIST_TTL_MS = 210_000;
 
 export interface BigshareCompanyOption {
   code: string;
@@ -41,10 +45,14 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
 
   private readonly logger = new Logger(BigshareRegistrarAdapter.name);
 
-  // Cached company list with 10-minute TTL
+  // Cached company list with 3.5-minute TTL
   private cachedCompanies: BigshareCompanyOption[] | null = null;
   private cacheExpiry: number = 0;
   private serverCaptchaMap = new Map<string, boolean>();
+
+  constructor(@Optional() private readonly redisService?: RedisService) {
+    super();
+  }
 
   async checkAllotment(
     request: CheckAllotmentRequest,
@@ -161,6 +169,22 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       return this.cachedCompanies;
     }
 
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisCached = await this.redisService.getJson<BigshareCompanyOption[]>(
+        BIGSHARE_REDIS_COMPANY_LIST_KEY,
+      );
+      if (Array.isArray(redisCached) && redisCached.length > 0) {
+        this.cachedCompanies = redisCached;
+        this.cacheExpiry = now + BIGSHARE_COMPANY_LIST_TTL_MS;
+        for (const opt of redisCached) {
+          if (opt.serverUrl && opt.captchaDetected !== undefined) {
+            this.serverCaptchaMap.set(opt.serverUrl, opt.captchaDetected);
+          }
+        }
+        return redisCached;
+      }
+    }
+
     const configuredBase = process.env.BIGSHARE_BASE_URL?.trim();
     const servers = configuredBase
       ? [configuredBase, ...DEFAULT_BIGSHARE_SERVERS]
@@ -213,7 +237,14 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + 210_000; // 3.5 min TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = now + BIGSHARE_COMPANY_LIST_TTL_MS; // 3.5 min TTL (3-4 min window to prevent per-IPO HTTP flood)
+      if (this.redisService?.isAvailable()) {
+        void this.redisService.setJson(
+          BIGSHARE_REDIS_COMPANY_LIST_KEY,
+          companies,
+          BIGSHARE_COMPANY_LIST_TTL_MS,
+        );
+      }
     }
 
     return companies;
@@ -290,8 +321,10 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     // Politeness delay between sequential items
     await new Promise((resolve) => setTimeout(resolve, 150));
 
+    const dispatcher = this.createStickyDispatcher(request);
     const postResponse = await this.fetchWithRetry(fetchUrl, {
       method: 'POST',
+      dispatcher,
       timeoutMs: 8000,
       maxRetries: 1,
       retryDelayMs: 400,

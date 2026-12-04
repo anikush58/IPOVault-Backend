@@ -19,6 +19,10 @@ import {
   IRegistrarIdentityDiscoveryAdapter,
   RegistrarSourceIdentitySyncSummary,
 } from './registrar-identity-discovery.types';
+import { RedisService } from '../../../redis/redis.service';
+
+const REGISTRAR_SYNC_LOCK_KEY = 'lock:scheduler:registrar-identity-sync';
+const REGISTRAR_SYNC_LOCK_TTL_MS = 180_000;
 
 export interface RegistrarIdentitySyncSchedulerConfig {
   enabled: boolean;
@@ -58,6 +62,7 @@ export class RegistrarIdentitySyncSchedulerService
     @Optional() private readonly maashitlaAdapter?: MaashitlaRegistrarAdapter,
     @Optional() private readonly skylineAdapter?: SkylineRegistrarAdapter,
     @Optional() private readonly purvaAdapter?: PurvaRegistrarAdapter,
+    @Optional() private readonly redisService?: RedisService,
   ) {}
 
   private buildDropdownDiscoveryAdapter(
@@ -189,6 +194,20 @@ export class RegistrarIdentitySyncSchedulerService
       return null;
     }
 
+    const lockToken = this.redisService
+      ? await this.redisService.acquireLock(
+          REGISTRAR_SYNC_LOCK_KEY,
+          REGISTRAR_SYNC_LOCK_TTL_MS,
+        )
+      : 'local-no-redis';
+
+    if (!lockToken) {
+      this.logger.debug(
+        'Registrar identity sync tick skipped: distributed lock held by another replica',
+      );
+      return null;
+    }
+
     this.isProcessing = true;
     const cycleId = randomUUID();
     const startedAt = new Date();
@@ -283,6 +302,9 @@ export class RegistrarIdentitySyncSchedulerService
       };
     } finally {
       this.isProcessing = false;
+      if (this.redisService && lockToken) {
+        await this.redisService.releaseLock(REGISTRAR_SYNC_LOCK_KEY, lockToken);
+      }
     }
   }
 }

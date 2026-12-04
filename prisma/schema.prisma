@@ -494,17 +494,18 @@ model AllotmentCheckJob {
 }
 
 model AllotmentCheckJobItem {
-  id             String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  jobId          String                  @map("job_id") @db.Uuid
-  identifierType AllotmentIdentifierType @map("identifier_type")
-  identifierHash String                  @map("identifier_hash")
-  maskedId       String                  @map("masked_id")
-  status         AllotmentResultStatus   @default(UNKNOWN)
-  sharesApplied  Int?                    @map("shares_applied")
-  sharesAllotted Int?                    @map("shares_allotted")
-  latencyMs      Int?                    @map("latency_ms")
-  errorMessage   String?                 @map("error_message")
-  checkedAt      DateTime?               @map("checked_at") @db.Timestamptz(6)
+  id              String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  jobId           String                  @map("job_id") @db.Uuid
+  identifierType  AllotmentIdentifierType @map("identifier_type")
+  identifierHash  String                  @map("identifier_hash")
+  maskedId        String                  @map("masked_id")
+  status          AllotmentResultStatus   @default(UNKNOWN)
+  sharesApplied   Int?                    @map("shares_applied")
+  sharesAllotted  Int?                    @map("shares_allotted")
+  categoryResults Json?                   @map("category_results") @db.JsonB
+  latencyMs       Int?                    @map("latency_ms")
+  errorMessage    String?                 @map("error_message")
+  checkedAt       DateTime?               @map("checked_at") @db.Timestamptz(6)
 
   job AllotmentCheckJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 

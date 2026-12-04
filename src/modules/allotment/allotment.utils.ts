@@ -56,6 +56,35 @@ export function isValidPan(pan: string): boolean {
 }
 
 /**
+ * Encrypts an identifier transiently for secure storage/queue transport using AES-256-GCM.
+ */
+export function encryptIdentifier(value: string, secretKey?: string): string {
+  const secret = secretKey || process.env.ALLOTMENT_ENCRYPTION_SECRET;
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      'ALLOTMENT_ENCRYPTION_SECRET (at least 32 bytes) is required for identifier encryption',
+    );
+  }
+  const key = Buffer.from(secret.slice(0, 32));
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  let encrypted = cipher.update(value.trim(), 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  const authTag = cipher.getAuthTag().toString('hex');
+  return `${iv.toString('hex')}:${authTag}:${encrypted}`;
+}
+
+/**
+ * Decrypts a stored encrypted identifier transiently in memory.
+ */
+export function decryptIdentifier(
+  encryptedData: string,
+  secretKey?: string,
+): string {
+  return decryptPan(encryptedData, secretKey);
+}
+
+/**
  * Encrypts a sensitive PAN string transiently for secure storage at rest using AES-256-GCM.
  */
 export function encryptPan(pan: string, secretKey?: string): string {

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllotmentIdentifierType,
   AllotmentStatus,
@@ -17,6 +17,9 @@ import {
   deduplicateCategoryRecords,
   deriveOverallAllotment,
 } from '../allotment-category.utils';
+import { RedisService } from '../../../redis/redis.service';
+
+const MAASHITLA_REDIS_COMPANY_LIST_KEY = 'registrar:companies:MAASHITLA';
 
 @Injectable()
 export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
@@ -30,6 +33,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
   ]);
 
   private readonly logger = new Logger(MaashitlaRegistrarAdapter.name);
+
+  constructor(@Optional() private readonly redisService?: RedisService) {
+    super();
+  }
 
   async checkAllotment(
     request: CheckAllotmentRequest,
@@ -116,10 +123,13 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
         ? request.identifierValue.trim().toUpperCase()
         : request.identifierValue.trim();
 
+    const dispatcher = this.createStickyDispatcher(request);
+
     try {
       const awsUrl = `${awsBaseUrl}/${encodeURIComponent(slug)}?${encodeURIComponent(paramKey)}=${encodeURIComponent(paramVal)}`;
       const response = await this.fetchWithRetry(awsUrl, {
         method: 'GET',
+        dispatcher,
         headers: {
           Accept: 'application/json, text/plain, */*',
           Origin: 'https://maashitla.com',
@@ -181,6 +191,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       request,
       companyIdentifier,
       checkedAt,
+      dispatcher,
     );
   }
 
@@ -192,6 +203,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     companyName: string,
     checkedAt: Date,
+    dispatcher?: ReturnType<BaseRegistrarAdapter['createStickyDispatcher']>,
   ): Promise<NormalizedAllotmentResult> {
     const baseUrl =
       process.env.MAASHITLA_API_URL || 'https://api.maashitla.com/api';
@@ -215,6 +227,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
 
     const response = await this.fetchWithRetry(fullUrl, {
       method: 'GET',
+      dispatcher,
       headers: {
         'Content-Type': 'application/json',
         'ngrok-skip-browser-warning': 'true',
@@ -635,6 +648,16 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       return this.cachedCompanyList.items;
     }
 
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisCached = await this.redisService.getJson<
+        Array<{ code: string; name: string }>
+      >(MAASHITLA_REDIS_COMPANY_LIST_KEY);
+      if (Array.isArray(redisCached) && redisCached.length > 0) {
+        this.cachedCompanyList = { items: redisCached, fetchedAt: Date.now() };
+        return redisCached;
+      }
+    }
+
     if (!forceRefresh && this.inFlightDiscovery) {
       return this.inFlightDiscovery;
     }
@@ -643,6 +666,13 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     try {
       const items = await this.inFlightDiscovery;
       this.cachedCompanyList = { items, fetchedAt: Date.now() };
+      if (items.length > 0 && this.redisService?.isAvailable()) {
+        void this.redisService.setJson(
+          MAASHITLA_REDIS_COMPANY_LIST_KEY,
+          items,
+          this.CACHE_TTL_MS,
+        );
+      }
       return items;
     } finally {
       this.inFlightDiscovery = null;

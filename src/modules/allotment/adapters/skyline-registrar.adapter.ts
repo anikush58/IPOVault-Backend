@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllotmentIdentifierType,
   AllotmentStatus,
@@ -8,6 +8,10 @@ import {
 import { maskIdentifier } from '../allotment.utils';
 import { BaseRegistrarAdapter } from './base-registrar.adapter';
 import { matchRegistrarCompany } from '../allotment.matching';
+import { RedisService } from '../../../redis/redis.service';
+
+const SKYLINE_REDIS_COMPANY_LIST_KEY = 'registrar:companies:SKYLINE';
+const SKYLINE_COMPANY_LIST_TTL_MS = 210_000;
 
 export interface SkylineCompanyOption {
   code: string;
@@ -27,9 +31,13 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
 
   private readonly logger = new Logger(SkylineRegistrarAdapter.name);
 
-  // Cached company list with 10-minute TTL
+  // Cached company list with 3.5-minute TTL
   private cachedCompanies: SkylineCompanyOption[] | null = null;
   private cacheExpiry: number = 0;
+
+  constructor(@Optional() private readonly redisService?: RedisService) {
+    super();
+  }
 
   async checkAllotment(
     request: CheckAllotmentRequest,
@@ -136,6 +144,17 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       return this.cachedCompanies;
     }
 
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisCached = await this.redisService.getJson<SkylineCompanyOption[]>(
+        SKYLINE_REDIS_COMPANY_LIST_KEY,
+      );
+      if (Array.isArray(redisCached) && redisCached.length > 0) {
+        this.cachedCompanies = redisCached;
+        this.cacheExpiry = now + SKYLINE_COMPANY_LIST_TTL_MS;
+        return redisCached;
+      }
+    }
+
     const baseUrl =
       process.env.SKYLINE_BASE_URL || 'https://www.skylinerta.com';
     const response = await this.fetchWithRetry(`${baseUrl}/ipo.php`, {
@@ -154,7 +173,14 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + 210_000; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = now + SKYLINE_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      if (this.redisService?.isAvailable()) {
+        void this.redisService.setJson(
+          SKYLINE_REDIS_COMPANY_LIST_KEY,
+          companies,
+          SKYLINE_COMPANY_LIST_TTL_MS,
+        );
+      }
     }
 
     return companies;
@@ -194,12 +220,15 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<NormalizedAllotmentResult> {
     const baseUrl =
       process.env.SKYLINE_BASE_URL || 'https://www.skylinerta.com';
+    // Pin a single sticky proxy IP across Step 1 (CSRF/cookie init) and Step 2 (search POST)
+    const dispatcher = this.createStickyDispatcher(request);
 
     // Step 1: Initialize session & CSRF token for the selected company
     const initResponse = await this.fetchWithRetry(
       `${baseUrl}/display_application.php`,
       {
         method: 'POST',
+        dispatcher,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Origin: baseUrl,
@@ -246,6 +275,7 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       `${baseUrl}/display_application.php`,
       {
         method: 'POST',
+        dispatcher,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),

@@ -8,6 +8,7 @@ import { ResponseEnvelopeInterceptor } from './common/interceptors/response-enve
 import { createLoggerParams } from './common/logging/logger.config';
 import { Env, validateEnv } from './config/env';
 import { DatabaseModule } from './database/database.module';
+import { RedisModule } from './redis/redis.module';
 import { HealthModule } from './health/health.module';
 import { CompaniesModule } from './modules/companies/companies.module';
 import { DiscoveryModule } from './modules/discovery/discovery.module';
@@ -39,6 +40,7 @@ import { ProPlanModule } from './modules/pro-plan/pro-plan.module';
         createLoggerParams(config),
     }),
     DatabaseModule,
+    RedisModule,
     EmailModule,
     AuthModule,
     CompaniesModule,

@@ -270,9 +270,11 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
     const reqParamValue = request.identifierValue.trim().toUpperCase();
 
     const fullUrl = `${baseUrl}?type=${queryType}`;
+    const dispatcher = this.createStickyDispatcher(request);
 
     const response = await this.fetchWithRetry(fullUrl, {
       method: 'GET',
+      dispatcher,
       headers: {
         reqparam: reqParamValue,
         client_id: clientId,

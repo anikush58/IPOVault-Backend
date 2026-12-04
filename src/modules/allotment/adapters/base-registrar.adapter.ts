@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+import type { ProxyAgent } from 'undici';
 import {
   AllotmentIdentifierType,
   AllotmentStatus,
@@ -6,11 +8,13 @@ import {
   NormalizedAllotmentResult,
 } from '../allotment.types';
 import { maskIdentifier } from '../allotment.utils';
+import { getStickyProxyDispatcher } from './sticky-proxy.util';
 
 export interface BaseFetchOptions extends RequestInit {
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
+  dispatcher?: ProxyAgent;
 }
 
 export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
@@ -32,8 +36,19 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult>;
 
   /**
+   * Creates a single sticky proxy dispatcher pinned to one lookup session
+   * so multi-step cookie/CSRF flows (MUFG, Skyline, Purva) keep the same egress IP.
+   */
+  protected createStickyDispatcher(
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): ProxyAgent | undefined {
+    const sessionId = request?.stickySessionId || randomUUID();
+    return getStickyProxyDispatcher(sessionId, request?.retryAttempt ?? 0);
+  }
+
+  /**
    * Safe fetch utility with configurable request timeout, standard application User-Agent header,
-   * bounded retries, and exponential backoff for transient network issues.
+   * optional sticky proxy dispatcher, bounded retries, and exponential backoff for transient network issues.
    */
   protected async fetchWithRetry(
     url: string,
@@ -44,6 +59,7 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
       maxRetries = 2,
       retryDelayMs = 500,
       headers: userHeaders,
+      dispatcher,
       ...restOptions
     } = options;
 
@@ -62,11 +78,14 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
-        const response = await fetch(url, {
+        const fetchInit: RequestInit & { dispatcher?: ProxyAgent } = {
           ...restOptions,
           headers,
           signal: controller.signal,
-        });
+          ...(dispatcher ? { dispatcher } : {}),
+        };
+
+        const response = await fetch(url, fetchInit);
 
         clearTimeout(timeoutId);
 

@@ -1,13 +1,43 @@
-import { forwardRef, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { AllotmentJobStatus, AllotmentResultStatus } from '@prisma/client';
+import {
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
+import {
+  AllotmentJobStatus,
+  AllotmentResultStatus,
+  Prisma,
+} from '@prisma/client';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { PrismaService } from '../../database/prisma.service';
 import { AllotmentService } from './allotment.service';
-import { AllotmentIdentifierType, AllotmentStatus } from './allotment.types';
-import { decryptPan, hashIdentifier, maskIdentifier } from './allotment.utils';
+import {
+  AllotmentIdentifierType,
+  AllotmentStatus,
+  NormalizedAllotmentResult,
+} from './allotment.types';
+import {
+  decryptIdentifier,
+  decryptPan,
+  encryptIdentifier,
+  hashIdentifier,
+  maskIdentifier,
+} from './allotment.utils';
 import { RegistrarResolver } from './registrar.resolver';
 import { NotificationOrchestratorService } from '../notifications/notification-orchestrator.service';
+import {
+  AllotmentQueueItemPayload,
+  AllotmentQueueService,
+  RegistrarRateLimitRetryError,
+} from './allotment-queue.service';
+
+export const RATE_LIMIT_RETRY_MESSAGE =
+  'Queued due to registrar traffic, retrying...';
 
 export interface CreateJobDto {
   ipoId: string;
@@ -15,9 +45,15 @@ export interface CreateJobDto {
   identifierValues?: string[];
 }
 
+export interface CreateJobDispatchOptions {
+  priority?: number;
+  delayMs?: number;
+}
+
 @Injectable()
-export class AllotmentJobService {
+export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AllotmentJobService.name);
+  private readonly pendingFallbackTimers = new Set<NodeJS.Timeout>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -26,12 +62,31 @@ export class AllotmentJobService {
     @Optional()
     @Inject(forwardRef(() => NotificationOrchestratorService))
     private readonly notificationOrchestrator?: NotificationOrchestratorService,
+    @Optional()
+    private readonly queueService?: AllotmentQueueService,
   ) {}
+
+  onModuleInit(): void {
+    this.queueService?.registerItemProcessor((payload, context) =>
+      this.processQueuedItem(payload, context),
+    );
+  }
+
+  onModuleDestroy(): void {
+    for (const timer of this.pendingFallbackTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingFallbackTimers.clear();
+  }
 
   /**
    * Initiates a bulk allotment check job for an IPO across user's saved PANs or explicitly provided identifiers.
    */
-  async createJob(dto: CreateJobDto, userId: string) {
+  async createJob(
+    dto: CreateJobDto,
+    userId: string,
+    dispatchOptions?: CreateJobDispatchOptions,
+  ) {
     if (!userId || typeof userId !== 'string' || !userId.trim()) {
       throw new AppException(
         ErrorCode.UNAUTHORIZED,
@@ -47,10 +102,13 @@ export class AllotmentJobService {
       identifierType = AllotmentIdentifierType.PAN,
     } = dto;
 
+    const hasExplicitValues = Boolean(
+      explicitValues && explicitValues.length > 0,
+    );
     let targetValues: string[] = [];
 
-    if (explicitValues && explicitValues.length > 0) {
-      targetValues = explicitValues;
+    if (hasExplicitValues) {
+      targetValues = explicitValues!;
     } else {
       // Load saved PANs for authenticated user
       const savedPans = await this.prisma.userSavedPan.findMany({
@@ -153,12 +211,57 @@ export class AllotmentJobService {
       `Created bulk allotment job ${job.id} for IPO ${ipoId} (User: ${cleanUserId}, ${targetValues.length} items queued)`,
     );
 
-    // Trigger async job execution with transient targetValues in RAM
-    void this.processJob(
-      job.id,
-      targetValues,
-      resolved?.adapter?.defaultConcurrency || 5,
-    );
+    const priority = dispatchOptions?.priority ?? 1;
+    const delayMs = dispatchOptions?.delayMs ?? 0;
+
+    if (this.queueService?.isQueueActive()) {
+      const encryptedByHash = new Map<string, string>();
+      if (hasExplicitValues) {
+        for (const val of targetValues) {
+          encryptedByHash.set(hashIdentifier(val), encryptIdentifier(val));
+        }
+      }
+
+      const itemsToQueue = job.items || [];
+      await Promise.all(
+        itemsToQueue.map((item) => {
+          const payload: AllotmentQueueItemPayload = {
+            jobId: job.id,
+            itemId: item.id,
+            userId: cleanUserId,
+            ipoId: resolvedIpoId,
+            registrarCode: resolved.adapter.code,
+            identifierType:
+              (item.identifierType as AllotmentIdentifierType) ||
+              identifierType,
+            identifierHash: item.identifierHash,
+            ...(hasExplicitValues
+              ? {
+                  encryptedIdentifier: encryptedByHash.get(item.identifierHash),
+                }
+              : {}),
+          };
+
+          return this.queueService!.enqueueItem(
+            resolved.adapter.code,
+            payload,
+            { priority, delayMs },
+          );
+        }),
+      );
+    } else {
+      const concurrency = resolved?.adapter?.defaultConcurrency || 5;
+      if (delayMs > 0) {
+        const timer = setTimeout(() => {
+          this.pendingFallbackTimers.delete(timer);
+          void this.processJob(job.id, targetValues, concurrency);
+        }, delayMs);
+        timer.unref?.();
+        this.pendingFallbackTimers.add(timer);
+      } else {
+        void this.processJob(job.id, targetValues, concurrency);
+      }
+    }
 
     return job;
   }
@@ -201,7 +304,19 @@ export class AllotmentJobService {
       );
     }
 
-    const progressMessage = `Checking ${job.processedChecks} of ${job.totalChecks}...`;
+    const items = job.items || [];
+    const hasRateLimitedRetry =
+      (job.status === AllotmentJobStatus.QUEUED ||
+        job.status === AllotmentJobStatus.RUNNING) &&
+      items.some(
+        (it) =>
+          it.status === AllotmentResultStatus.RATE_LIMITED ||
+          it.errorMessage === RATE_LIMIT_RETRY_MESSAGE,
+      );
+
+    const progressMessage = hasRateLimitedRetry
+      ? RATE_LIMIT_RETRY_MESSAGE
+      : `Checking ${job.processedChecks} of ${job.totalChecks}...`;
 
     return {
       id: job.id,
@@ -215,8 +330,9 @@ export class AllotmentJobService {
       progressMessage,
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
-      items: job.items.map((item) => {
-        let categoryResults = (item as any).categoryResults;
+      items: items.map((item) => {
+        let categoryResults = (item as { categoryResults?: unknown })
+          .categoryResults;
         let cleanErrorMessage = item.errorMessage;
 
         if (
@@ -298,52 +414,366 @@ export class AllotmentJobService {
       return this.getJob(jobId, userId);
     }
 
-    // Reset job status to RUNNING
-    await this.prisma.allotmentCheckJob.update({
-      where: { id: jobId },
-      data: {
-        status: AllotmentJobStatus.RUNNING,
-      },
-    });
+    const hasExplicitMap = Boolean(
+      identifierValuesMap && Object.keys(identifierValuesMap).length > 0,
+    );
 
-    let valuesToRetry: string[] = [];
+    const retryPairs: Array<{
+      item: (typeof failedItems)[0];
+      value: string;
+    }> = [];
 
-    if (identifierValuesMap && Object.keys(identifierValuesMap).length > 0) {
-      valuesToRetry = failedItems
-        .map(
-          (item) =>
-            identifierValuesMap[item.maskedId] ||
-            identifierValuesMap[item.identifierHash],
-        )
-        .filter((v): v is string => Boolean(v));
+    if (hasExplicitMap) {
+      for (const item of failedItems) {
+        const mapped =
+          identifierValuesMap![item.maskedId] ||
+          identifierValuesMap![item.identifierHash];
+        if (mapped) {
+          retryPairs.push({ item, value: mapped });
+        }
+      }
     } else if (job.userId) {
-      // Decrypt saved PANs for user matching failed items
       const savedPans = await this.prisma.userSavedPan.findMany({
         where: { userId: job.userId },
       });
 
-      const decryptedList = savedPans.map((sp) => decryptPan(sp.panEncrypted));
-      const failedHashes = new Set(failedItems.map((it) => it.identifierHash));
+      const byHash = new Map<string, string>();
+      for (const sp of savedPans) {
+        const decrypted = decryptPan(sp.panEncrypted);
+        byHash.set(hashIdentifier(decrypted), decrypted);
+      }
 
-      valuesToRetry = decryptedList.filter((val) =>
-        failedHashes.has(hashIdentifier(val)),
-      );
+      for (const item of failedItems) {
+        const val = byHash.get(item.identifierHash);
+        if (val) {
+          retryPairs.push({ item, value: val });
+        }
+      }
     }
 
-    if (valuesToRetry.length > 0) {
+    const resetCount = retryPairs.length;
+    const prevFailedCount = failedItems.filter(
+      (it) => it.status !== AllotmentResultStatus.UNKNOWN,
+    ).length;
+    const decrementCount = Math.min(resetCount, prevFailedCount);
+
+    // Reset job status to RUNNING (and adjust counters for items being re-run)
+    await this.prisma.allotmentCheckJob.update({
+      where: { id: jobId },
+      data: {
+        status: AllotmentJobStatus.RUNNING,
+        ...(decrementCount > 0 && job.processedChecks >= decrementCount
+          ? {
+              processedChecks: Math.max(
+                0,
+                job.processedChecks - decrementCount,
+              ),
+              failedChecks: Math.max(0, job.failedChecks - decrementCount),
+            }
+          : {}),
+      },
+    });
+
+    if (resetCount > 0) {
+      if (typeof this.prisma.allotmentCheckJobItem?.updateMany === 'function') {
+        await this.prisma.allotmentCheckJobItem.updateMany({
+          where: {
+            id: { in: retryPairs.map((p) => p.item.id) },
+          },
+          data: {
+            status: AllotmentResultStatus.UNKNOWN,
+            errorMessage: null,
+          },
+        });
+      }
+
       const resolved = await this.resolver.resolveAdapter(job.ipoId);
-      void this.processJob(
-        jobId,
-        valuesToRetry,
-        resolved?.adapter?.defaultConcurrency || 5,
-      );
+      const registrarCode = resolved?.adapter?.code || 'KFINTECH';
+
+      if (this.queueService?.isQueueActive()) {
+        await Promise.all(
+          retryPairs.map(({ item, value }) =>
+            this.queueService!.enqueueItem(
+              registrarCode,
+              {
+                jobId: job.id,
+                itemId: item.id,
+                userId: cleanUserId,
+                ipoId: job.ipoId,
+                registrarCode,
+                identifierType:
+                  (item.identifierType as AllotmentIdentifierType) ||
+                  AllotmentIdentifierType.PAN,
+                identifierHash: item.identifierHash,
+                ...(hasExplicitMap
+                  ? { encryptedIdentifier: encryptIdentifier(value) }
+                  : {}),
+              },
+              { priority: 1 },
+            ),
+          ),
+        );
+      } else {
+        void this.processJob(
+          jobId,
+          retryPairs.map((p) => p.value),
+          resolved?.adapter?.defaultConcurrency || 5,
+        );
+      }
     }
 
     return this.getJob(jobId, userId);
   }
 
   /**
-   * Internal job processor executing per-registrar controlled concurrency workers.
+   * Executes a single BullMQ job item.
+   * Decrypts UserSavedPan or encryptedIdentifier strictly in RAM; never reads plaintext PAN from Redis.
+   */
+  public async processQueuedItem(
+    payload: AllotmentQueueItemPayload,
+    context: { attempt: number; maxAttempts: number },
+  ): Promise<void> {
+    if (typeof this.prisma.allotmentCheckJob?.updateMany === 'function') {
+      await this.prisma.allotmentCheckJob.updateMany({
+        where: {
+          id: payload.jobId,
+          status: AllotmentJobStatus.QUEUED,
+        },
+        data: { status: AllotmentJobStatus.RUNNING },
+      });
+    } else {
+      await this.prisma.allotmentCheckJob.update({
+        where: { id: payload.jobId },
+        data: { status: AllotmentJobStatus.RUNNING },
+      });
+    }
+
+    const startTime = Date.now();
+    try {
+      const plaintextIdentifier =
+        await this.resolvePlaintextIdentifierInRam(payload);
+
+      const result = await this.allotmentService.checkAllotment({
+        ipoId: payload.ipoId,
+        identifierType: payload.identifierType,
+        identifierValue: plaintextIdentifier,
+        stickySessionId: payload.itemId,
+        retryAttempt: context.attempt,
+      });
+
+      if (
+        result.status === AllotmentStatus.RATE_LIMITED &&
+        context.attempt + 1 < context.maxAttempts
+      ) {
+        await this.prisma.allotmentCheckJobItem.update({
+          where: { id: payload.itemId },
+          data: {
+            status: AllotmentResultStatus.RATE_LIMITED,
+            errorMessage: RATE_LIMIT_RETRY_MESSAGE,
+            latencyMs: Date.now() - startTime,
+            checkedAt: new Date(),
+          },
+        });
+        throw new RegistrarRateLimitRetryError(result.errorMessage);
+      }
+
+      await this.persistItemOutcomeAndFinalizeJob(
+        payload.jobId,
+        payload.itemId,
+        result,
+        Date.now() - startTime,
+      );
+    } catch (err: unknown) {
+      if (err instanceof RegistrarRateLimitRetryError) {
+        throw err;
+      }
+
+      const latencyMs = Date.now() - startTime;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `BullMQ item execution error for job ${payload.jobId} (item: ${payload.itemId}): ${errMsg}`,
+      );
+
+      await this.persistItemFailureAndFinalizeJob(
+        payload.jobId,
+        payload.itemId,
+        errMsg,
+        latencyMs,
+      );
+    }
+  }
+
+  private async resolvePlaintextIdentifierInRam(
+    payload: AllotmentQueueItemPayload,
+  ): Promise<string> {
+    if (payload.encryptedIdentifier) {
+      return decryptIdentifier(payload.encryptedIdentifier);
+    }
+
+    const savedPan =
+      typeof this.prisma.userSavedPan?.findFirst === 'function'
+        ? await this.prisma.userSavedPan.findFirst({
+            where: {
+              userId: payload.userId,
+              panHash: payload.identifierHash,
+            },
+          })
+        : (
+            await this.prisma.userSavedPan.findMany({
+              where: { userId: payload.userId },
+            })
+          ).find((sp) => sp.panHash === payload.identifierHash);
+
+    if (!savedPan) {
+      throw new Error(
+        `Saved PAN not found for user '${payload.userId}' and hash '${payload.identifierHash}'`,
+      );
+    }
+
+    return decryptPan(savedPan.panEncrypted);
+  }
+
+  private async persistItemOutcomeAndFinalizeJob(
+    jobId: string,
+    itemId: string | undefined,
+    result: NormalizedAllotmentResult,
+    latencyMs: number,
+  ): Promise<void> {
+    const isBusinessOrInfoSuccess =
+      result.status === AllotmentStatus.ALLOTTED ||
+      result.status === AllotmentStatus.PARTIALLY_ALLOTTED ||
+      result.status === AllotmentStatus.NOT_ALLOTTED ||
+      result.status === AllotmentStatus.APPLICATION_NOT_FOUND ||
+      result.status === AllotmentStatus.NOT_YET_AVAILABLE;
+
+    const prismaStatus = (AllotmentResultStatus[
+      result.status as keyof typeof AllotmentResultStatus
+    ] || AllotmentResultStatus.UNKNOWN) as AllotmentResultStatus;
+
+    const hasCategories = Boolean(
+      result.categoryResults && result.categoryResults.length > 0,
+    );
+
+    if (itemId) {
+      await this.prisma.allotmentCheckJobItem.update({
+        where: { id: itemId },
+        data: {
+          status: prismaStatus,
+          sharesApplied: result.sharesApplied ?? null,
+          sharesAllotted: result.sharesAllotted ?? null,
+          categoryResults: hasCategories
+            ? (result.categoryResults as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull,
+          latencyMs,
+          errorMessage: result.errorMessage ?? null,
+          checkedAt: new Date(),
+        },
+      });
+    }
+
+    const updatedJob = await this.prisma.allotmentCheckJob.update({
+      where: { id: jobId },
+      data: {
+        processedChecks: { increment: 1 },
+        successfulChecks: isBusinessOrInfoSuccess
+          ? { increment: 1 }
+          : undefined,
+        failedChecks: !isBusinessOrInfoSuccess ? { increment: 1 } : undefined,
+      },
+    });
+
+    await this.tryFinalizeJobIfComplete(jobId, updatedJob);
+  }
+
+  private async persistItemFailureAndFinalizeJob(
+    jobId: string,
+    itemId: string | undefined,
+    errMsg: string,
+    latencyMs: number,
+  ): Promise<void> {
+    if (itemId) {
+      await this.prisma.allotmentCheckJobItem.update({
+        where: { id: itemId },
+        data: {
+          status: AllotmentResultStatus.TEMPORARY_ERROR,
+          errorMessage: errMsg,
+          latencyMs,
+          checkedAt: new Date(),
+        },
+      });
+    }
+
+    const updatedJob = await this.prisma.allotmentCheckJob.update({
+      where: { id: jobId },
+      data: {
+        processedChecks: { increment: 1 },
+        failedChecks: { increment: 1 },
+      },
+    });
+
+    await this.tryFinalizeJobIfComplete(jobId, updatedJob);
+  }
+
+  private async tryFinalizeJobIfComplete(
+    jobId: string,
+    jobSnapshot?: {
+      processedChecks: number;
+      totalChecks: number;
+      failedChecks: number;
+      successfulChecks: number;
+      userId: string | null;
+    } | null,
+  ): Promise<void> {
+    const job =
+      jobSnapshot && typeof jobSnapshot.totalChecks === 'number'
+        ? jobSnapshot
+        : await this.prisma.allotmentCheckJob.findUnique({
+            where: { id: jobId },
+          });
+
+    if (!job || job.processedChecks < job.totalChecks) {
+      return;
+    }
+
+    const finalStatus =
+      job.failedChecks === 0
+        ? AllotmentJobStatus.COMPLETED
+        : job.successfulChecks > 0
+          ? AllotmentJobStatus.COMPLETED_WITH_ERRORS
+          : AllotmentJobStatus.FAILED;
+
+    let transitioned = true;
+    if (typeof this.prisma.allotmentCheckJob?.updateMany === 'function') {
+      const res = await this.prisma.allotmentCheckJob.updateMany({
+        where: {
+          id: jobId,
+          status: {
+            in: [AllotmentJobStatus.QUEUED, AllotmentJobStatus.RUNNING],
+          },
+        },
+        data: { status: finalStatus },
+      });
+      transitioned = res.count > 0;
+    } else {
+      await this.prisma.allotmentCheckJob.update({
+        where: { id: jobId },
+        data: { status: finalStatus },
+      });
+    }
+
+    if (transitioned && this.notificationOrchestrator && job.userId) {
+      try {
+        await this.notificationOrchestrator.processAllotmentJob(jobId);
+      } catch (notifErr: unknown) {
+        this.logger.error(
+          `Failed to orchestrate allotment result notifications for job ${jobId} (isolated): ${(notifErr as Error)?.message || notifErr}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Fallback in-process job processor when BullMQ/Redis is not configured.
    */
   private async processJob(
     jobId: string,
@@ -363,7 +793,6 @@ export class AllotmentJobService {
 
       if (!job) return;
 
-      // Controlled concurrency pool execution
       const queue = [...rawValues];
       const workers: Promise<void>[] = [];
 
@@ -385,84 +814,28 @@ export class AllotmentJobService {
                     (item?.identifierType as AllotmentIdentifierType) ||
                     AllotmentIdentifierType.PAN,
                   identifierValue: val,
+                  stickySessionId: item?.id,
                 });
 
-                const latencyMs = Date.now() - startTime;
-                const isBusinessOrInfoSuccess =
-                  result.status === AllotmentStatus.ALLOTTED ||
-                  result.status === AllotmentStatus.PARTIALLY_ALLOTTED ||
-                  result.status === AllotmentStatus.NOT_ALLOTTED ||
-                  result.status === AllotmentStatus.APPLICATION_NOT_FOUND ||
-                  result.status === AllotmentStatus.NOT_YET_AVAILABLE;
-
-                const prismaStatus = (AllotmentResultStatus[
-                  result.status as keyof typeof AllotmentResultStatus
-                ] || AllotmentResultStatus.UNKNOWN) as AllotmentResultStatus;
-
-                let storedErrorMessage = result.errorMessage ?? null;
-                if (
-                  !storedErrorMessage &&
-                  result.categoryResults &&
-                  result.categoryResults.length > 0
-                ) {
-                  storedErrorMessage = `CAT_RESULTS:${JSON.stringify(result.categoryResults)}`;
-                }
-
-                // Update item record
-                if (item) {
-                  await this.prisma.allotmentCheckJobItem.update({
-                    where: { id: item.id },
-                    data: {
-                      status: prismaStatus,
-                      sharesApplied: result.sharesApplied ?? null,
-                      sharesAllotted: result.sharesAllotted ?? null,
-                      latencyMs,
-                      errorMessage: storedErrorMessage,
-                      checkedAt: new Date(),
-                    },
-                  });
-                }
-
-                // Update job progress counters atomically
-                await this.prisma.allotmentCheckJob.update({
-                  where: { id: jobId },
-                  data: {
-                    processedChecks: { increment: 1 },
-                    successfulChecks: isBusinessOrInfoSuccess
-                      ? { increment: 1 }
-                      : undefined,
-                    failedChecks: !isBusinessOrInfoSuccess
-                      ? { increment: 1 }
-                      : undefined,
-                  },
-                });
+                await this.persistItemOutcomeAndFinalizeJob(
+                  jobId,
+                  item?.id,
+                  result,
+                  Date.now() - startTime,
+                );
               } catch (itemErr: unknown) {
-                const latencyMs = Date.now() - startTime;
                 const errMsg =
                   itemErr instanceof Error ? itemErr.message : String(itemErr);
                 this.logger.error(
                   `Item execution error for job ${jobId} (item: ${item?.id || hashed}): ${errMsg}`,
                 );
 
-                if (item) {
-                  await this.prisma.allotmentCheckJobItem.update({
-                    where: { id: item.id },
-                    data: {
-                      status: AllotmentResultStatus.TEMPORARY_ERROR,
-                      errorMessage: errMsg,
-                      latencyMs,
-                      checkedAt: new Date(),
-                    },
-                  });
-                }
-
-                await this.prisma.allotmentCheckJob.update({
-                  where: { id: jobId },
-                  data: {
-                    processedChecks: { increment: 1 },
-                    failedChecks: { increment: 1 },
-                  },
-                });
+                await this.persistItemFailureAndFinalizeJob(
+                  jobId,
+                  item?.id,
+                  errMsg,
+                  Date.now() - startTime,
+                );
               }
             }
           })(),
@@ -471,36 +844,12 @@ export class AllotmentJobService {
 
       await Promise.all(workers);
 
-      // Final job status evaluation
+      // Ensure finalization even if update().processedChecks mock returned undefined
       const updatedJob = await this.prisma.allotmentCheckJob.findUnique({
         where: { id: jobId },
       });
-
       if (updatedJob) {
-        let finalStatus: AllotmentJobStatus;
-        if (updatedJob.failedChecks === 0) {
-          finalStatus = AllotmentJobStatus.COMPLETED;
-        } else if (updatedJob.successfulChecks > 0) {
-          finalStatus = AllotmentJobStatus.COMPLETED_WITH_ERRORS;
-        } else {
-          finalStatus = AllotmentJobStatus.FAILED;
-        }
-
-        await this.prisma.allotmentCheckJob.update({
-          where: { id: jobId },
-          data: { status: finalStatus },
-        });
-
-        // Trigger user allotment result notifications (Event B) if user received allotment
-        if (this.notificationOrchestrator && updatedJob?.userId) {
-          try {
-            await this.notificationOrchestrator.processAllotmentJob(jobId);
-          } catch (notifErr: unknown) {
-            this.logger.error(
-              `Failed to orchestrate allotment result notifications for job ${jobId} (isolated): ${(notifErr as Error)?.message || notifErr}`,
-            );
-          }
-        }
+        await this.tryFinalizeJobIfComplete(jobId, updatedJob);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

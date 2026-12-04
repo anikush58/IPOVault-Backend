@@ -154,6 +154,57 @@ export const envSchema = z.object({
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
+  /** Redis & BullMQ Allotment Scaling */
+  REDIS_URL: z
+    .string()
+    .optional()
+    .refine(
+      (value) =>
+        !value ||
+        value.startsWith('redis://') ||
+        value.startsWith('rediss://'),
+      { message: 'must be a Redis connection URL (redis:// or rediss://)' },
+    ),
+  REDIS_KEY_PREFIX: z.string().optional().default('ipovault:'),
+  ALLOTMENT_QUEUE_ENABLED: z.coerce.boolean().optional().default(true),
+  ALLOTMENT_RESULT_CACHE_TTL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(900_000),
+  ALLOTMENT_NOT_FOUND_CACHE_TTL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(120_000),
+  ALLOTMENT_PROXY_URLS: z.string().optional(),
+  ALLOTMENT_PROXY_URL: z.string().optional(),
+  ALLOTMENT_RATE_LIMIT_MAX_RETRIES: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(10)
+    .default(4),
+  ALLOTMENT_RATE_LIMIT_BACKOFF_BASE_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .default(3000),
+  ALLOTMENT_WAVE2_STAGGER_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(600_000),
+  ALLOTMENT_WAVE2_INITIAL_DELAY_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(30_000),
+  ALLOTMENT_WAVE2_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(25),
 })
 .superRefine((val, ctx) => {
   if (val.NODE_ENV === 'production' && !val.CONSOLE_SESSION_SECRET) {

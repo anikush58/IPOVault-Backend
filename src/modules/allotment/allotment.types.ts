@@ -77,6 +77,8 @@ export interface CheckAllotmentRequest {
   applicationNumber?: string;
   skipForceRefresh?: boolean;
   requireLiveActiveList?: boolean;
+  stickySessionId?: string;
+  retryAttempt?: number;
 }
 
 /**

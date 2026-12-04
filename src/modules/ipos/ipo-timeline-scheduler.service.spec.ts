@@ -632,7 +632,7 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       await service.processTimelineTransitions(nowAt1006AM);
       expect(mockAdapter.resolveRegistrarIpoCode).toHaveBeenCalledTimes(2);
     });
-    it('10b. should trigger automated user allotment checks upon ALLOTMENT_OUT for eligible users', async () => {
+    it('10b. should trigger automated user allotment checks upon ALLOTMENT_OUT for eligible users (Wave 2 staggered)', async () => {
       prismaMock.userSavedPan.findMany.mockResolvedValue([
         { userId: 'user-alpha' },
         { userId: 'user-beta' },
@@ -645,11 +645,112 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
         { ipoId: 'ipo-test-auto', identifierType: AllotmentIdentifierType.PAN },
         'user-alpha',
+        { priority: 10, delayMs: 30_000 },
       );
       expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
         { ipoId: 'ipo-test-auto', identifierType: AllotmentIdentifierType.PAN },
         'user-beta',
+        { priority: 10, delayMs: 30_000 },
       );
+    });
+
+    it('10b-2. should dispatch Wave 1 immediate for IpoInvestment/Applied users and Wave 2 staggered batches for remaining saved PAN users', async () => {
+      const prevBatch = process.env.ALLOTMENT_WAVE2_BATCH_SIZE;
+      const prevInit = process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS;
+      const prevWin = process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS;
+      process.env.ALLOTMENT_WAVE2_BATCH_SIZE = '2';
+      process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS = '30000';
+      process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS = '90000';
+
+      try {
+        prismaMock.ipoInvestment.findMany.mockResolvedValue([
+          { brokerAccount: { userId: 'wave1-investor' } },
+        ]);
+        prismaMock.ipoApplication = {
+          findMany: jest.fn().mockResolvedValue([{ userId: 'wave1-applicant' }]),
+        };
+        prismaMock.userSavedPan.findMany.mockResolvedValue([
+          { userId: 'wave1-investor' },
+          { userId: 'wave1-applicant' },
+          { userId: 'wave2-u1' },
+          { userId: 'wave2-u2' },
+          { userId: 'wave2-u3' },
+        ]);
+        prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
+
+        const count = await service.triggerAutomaticUserAllotmentChecks('ipo-wave-test');
+        expect(count).toBe(5);
+
+        // Wave 1 immediate (priority 2, delayMs 0)
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
+          'wave1-investor',
+          { priority: 2, delayMs: 0 },
+        );
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
+          'wave1-applicant',
+          { priority: 2, delayMs: 0 },
+        );
+
+        // Wave 2 batch 1 (delayMs 30000), batch 2 (delayMs 90000)
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
+          'wave2-u1',
+          { priority: 10, delayMs: 30_000 },
+        );
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
+          'wave2-u2',
+          { priority: 10, delayMs: 30_000 },
+        );
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
+          'wave2-u3',
+          { priority: 10, delayMs: 90_000 },
+        );
+      } finally {
+        if (prevBatch === undefined) delete process.env.ALLOTMENT_WAVE2_BATCH_SIZE;
+        else process.env.ALLOTMENT_WAVE2_BATCH_SIZE = prevBatch;
+        if (prevInit === undefined) delete process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS;
+        else process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS = prevInit;
+        if (prevWin === undefined) delete process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS;
+        else process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS = prevWin;
+      }
+    });
+
+    it('10b-3. should skip tick when Redis distributed lock is held by another replica', async () => {
+      const redisMock = {
+        acquireLock: jest.fn().mockResolvedValue(null),
+        releaseLock: jest.fn().mockResolvedValue(undefined),
+      };
+      const lockedService = new IpoTimelineSchedulerService(
+        prismaMock as unknown as PrismaService,
+        resolverMock as unknown as RegistrarResolver,
+        notificationOrchestratorMock as any,
+        ipoGuruServiceMock as any,
+        allotmentJobServiceMock as any,
+        undefined,
+        redisMock as any,
+      );
+
+      await lockedService.tick();
+      expect(redisMock.acquireLock).toHaveBeenCalledWith(
+        'lock:scheduler:ipo-timeline',
+        expect.any(Number),
+      );
+      expect(prismaMock.ipo.findMany).not.toHaveBeenCalled();
+      expect(redisMock.releaseLock).not.toHaveBeenCalled();
+
+      redisMock.acquireLock.mockResolvedValueOnce('lock-token-1');
+      prismaMock.ipo.findMany.mockResolvedValueOnce([]);
+      await lockedService.tick();
+      expect(prismaMock.ipo.findMany).toHaveBeenCalledTimes(1);
+      expect(redisMock.releaseLock).toHaveBeenCalledWith(
+        'lock:scheduler:ipo-timeline',
+        'lock-token-1',
+      );
+      lockedService.onModuleDestroy();
     });
 
     it('10c. should NOT re-trigger automatic user allotment check if job already ran recently (idempotent)', async () => {

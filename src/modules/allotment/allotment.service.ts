@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { IpoStatus, ParticipantRole, Prisma } from '@prisma/client';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { PrismaService } from '../../database/prisma.service';
+import { RedisService } from '../../redis/redis.service';
 import { KfinRegistrarAdapter } from './adapters/kfin-registrar.adapter';
 import { MufgIntimeRegistrarAdapter } from './adapters/mufg-intime-registrar.adapter';
 import { MaashitlaRegistrarAdapter } from './adapters/maashitla-registrar.adapter';
@@ -17,8 +18,17 @@ import {
   NormalizedAllotmentResult,
   sanitizeRegistrarIpoCode,
 } from './allotment.types';
-import { maskIdentifier } from './allotment.utils';
+import { hashIdentifier, maskIdentifier } from './allotment.utils';
 import { AllotmentRepository } from './allotment.repository';
+
+const DEFAULT_RESULT_CACHE_TTL_MS = 900_000; // 15 minutes
+const DEFAULT_NOT_FOUND_CACHE_TTL_MS = 120_000; // 2 minutes
+
+const DEFINITIVE_CACHEABLE_STATUSES = new Set<AllotmentStatus>([
+  AllotmentStatus.ALLOTTED,
+  AllotmentStatus.PARTIALLY_ALLOTTED,
+  AllotmentStatus.NOT_ALLOTTED,
+]);
 import {
   inspectStoredRegistrarMetadata,
   persistRegistrarCode,
@@ -45,6 +55,7 @@ export class AllotmentService {
     private readonly skylineAdapter: SkylineRegistrarAdapter,
     private readonly purvaAdapter: PurvaRegistrarAdapter,
     private readonly bigshareAdapter: BigshareRegistrarAdapter,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     this.registry.register(this.kfinAdapter);
     this.registry.register(this.mufgIntimeAdapter);
@@ -130,8 +141,30 @@ export class AllotmentService {
     }
 
     try {
+      const cachedResult = await this.getCachedResult(
+        request.ipoId,
+        request.identifierValue,
+      );
+      if (cachedResult) {
+        await this.repository.logCheckAttempt(
+          request.ipoId,
+          request.identifierType,
+          request.identifierValue,
+          cachedResult,
+          Date.now() - startTime,
+        );
+        return cachedResult;
+      }
+
       const result = await adapter.checkAllotment(request);
       const latencyMs = Date.now() - startTime;
+
+      await this.cacheResultIfEligible(
+        request.ipoId,
+        request.identifierValue,
+        result,
+        Boolean(ipo.allotmentResultAvailableAt),
+      );
 
       await this.repository.logCheckAttempt(
         request.ipoId,
@@ -584,5 +617,78 @@ export class AllotmentService {
       name: a.name,
       supportedIdentifiers: Array.from(a.supportedIdentifiers),
     }));
+  }
+
+  private buildResultCacheKey(
+    ipoId: string,
+    identifierValue: string,
+  ): string | null {
+    if (!this.redisService?.isAvailable()) {
+      return null;
+    }
+    if (!process.env.ALLOTMENT_HASH_SECRET) {
+      return null;
+    }
+    const identifierHash = hashIdentifier(identifierValue);
+    return `allotment:res:${ipoId}:${identifierHash}`;
+  }
+
+  private async getCachedResult(
+    ipoId: string,
+    identifierValue: string,
+  ): Promise<NormalizedAllotmentResult | null> {
+    const key = this.buildResultCacheKey(ipoId, identifierValue);
+    if (!key || !this.redisService) return null;
+
+    const cached = await this.redisService.getJson<
+      Omit<NormalizedAllotmentResult, 'checkedAt' | 'sourceTimestamp'> & {
+        checkedAt?: string;
+        sourceTimestamp?: string;
+      }
+    >(key);
+    if (!cached) return null;
+
+    const { checkedAt, sourceTimestamp, ...rest } = cached;
+    return {
+      ...rest,
+      checkedAt: new Date(checkedAt || Date.now()),
+      ...(sourceTimestamp
+        ? { sourceTimestamp: new Date(sourceTimestamp) }
+        : {}),
+    };
+  }
+
+  private async cacheResultIfEligible(
+    ipoId: string,
+    identifierValue: string,
+    result: NormalizedAllotmentResult,
+    hasAllotmentResultAvailableAt: boolean,
+  ): Promise<void> {
+    const key = this.buildResultCacheKey(ipoId, identifierValue);
+    if (!key || !this.redisService) return;
+
+    let ttlMs = 0;
+    if (DEFINITIVE_CACHEABLE_STATUSES.has(result.status)) {
+      const configured = Number(process.env.ALLOTMENT_RESULT_CACHE_TTL_MS);
+      ttlMs =
+        Number.isFinite(configured) && configured > 0
+          ? configured
+          : DEFAULT_RESULT_CACHE_TTL_MS;
+    } else if (
+      result.status === AllotmentStatus.APPLICATION_NOT_FOUND &&
+      hasAllotmentResultAvailableAt
+    ) {
+      const configured = Number(process.env.ALLOTMENT_NOT_FOUND_CACHE_TTL_MS);
+      ttlMs =
+        Number.isFinite(configured) && configured > 0
+          ? configured
+          : DEFAULT_NOT_FOUND_CACHE_TTL_MS;
+    }
+
+    if (ttlMs <= 0) {
+      return;
+    }
+
+    await this.redisService.setJson(key, result, ttlMs);
   }
 }

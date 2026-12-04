@@ -8,6 +8,7 @@ import { BigshareRegistrarAdapter } from './adapters/bigshare-registrar.adapter'
 import { RegistrarAdapterRegistry } from './adapters/registrar-adapter.registry';
 import { AllotmentController } from './allotment.controller';
 import { AllotmentJobService } from './allotment-job.service';
+import { AllotmentQueueService } from './allotment-queue.service';
 import { AllotmentIntelligenceService } from './allotment-intelligence.service';
 import { AllotmentRepository } from './allotment.repository';
 import { AllotmentService } from './allotment.service';
@@ -27,6 +28,7 @@ import { AuthModule } from '../auth/auth.module';
   providers: [
     AllotmentService,
     AllotmentJobService,
+    AllotmentQueueService,
     AllotmentIntelligenceService,
     AllotmentRepository,
     RegistrarResolver,
@@ -46,6 +48,7 @@ import { AuthModule } from '../auth/auth.module';
   exports: [
     AllotmentService,
     AllotmentJobService,
+    AllotmentQueueService,
     AllotmentIntelligenceService,
     AllotmentRepository,
     RegistrarResolver,

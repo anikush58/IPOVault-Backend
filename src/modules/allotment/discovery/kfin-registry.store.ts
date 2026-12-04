@@ -4,6 +4,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { KFIN_VERIFIED_FALLBACK_REGISTRY } from './kfin-identity-discovery.adapter';
+import { RedisService } from '../../../redis/redis.service';
+
+export const KFIN_REDIS_COMPANY_LIST_KEY = 'registrar:companies:KFINTECH';
 
 export interface KfinRegistryItem {
   clientId: string;
@@ -67,7 +70,10 @@ export class KfinRegistryStore {
   // Single-flight refresh mutex
   private inFlightRefresh: Promise<KfinRegistrySnapshot> | null = null;
 
-  constructor(@Optional() customConfig?: Partial<KfinRegistryStoreConfig>) {
+  constructor(
+    @Optional() customConfig?: Partial<KfinRegistryStoreConfig>,
+    @Optional() private readonly redisService?: RedisService,
+  ) {
     const isTest = process.env.NODE_ENV === 'test';
     let defaultStoragePath: string;
 
@@ -217,6 +223,24 @@ export class KfinRegistryStore {
     // Serve from in-memory cache (fresh OR within stale backoff window) if not forced
     if (!forceRefresh && this.cachedSnapshot && now < this.cacheExpiresAt) {
       return this.cachedSnapshot;
+    }
+
+    // Check shared Redis L2 cache if not forced
+    if (!forceRefresh && this.redisService?.isAvailable()) {
+      const redisSnapshot =
+        await this.redisService.getJson<KfinRegistrySnapshot>(
+          KFIN_REDIS_COMPANY_LIST_KEY,
+        );
+      if (
+        redisSnapshot &&
+        Array.isArray(redisSnapshot.items) &&
+        redisSnapshot.items.length >= this.config.minItemsThreshold &&
+        !redisSnapshot.metadata?.isStale
+      ) {
+        this.cachedSnapshot = redisSnapshot;
+        this.cacheExpiresAt = Date.now() + this.config.cacheTtlMs;
+        return redisSnapshot;
+      }
     }
 
     // Deduplicate concurrent refreshes via single-flight promise
@@ -501,6 +525,13 @@ export class KfinRegistryStore {
     this.cachedSnapshot = snapshot;
     this.cacheExpiresAt = Date.now() + this.config.cacheTtlMs;
     this.savePersistedSnapshot(snapshot);
+    if (!snapshot.metadata.isStale && this.redisService?.isAvailable()) {
+      void this.redisService.setJson(
+        KFIN_REDIS_COMPANY_LIST_KEY,
+        snapshot,
+        this.config.cacheTtlMs,
+      );
+    }
     this.logger.log(
       `[REGISTRAR_ALERT:RECOVERY_SUCCESS] KFintech registry refreshed successfully (${snapshot.items.length} items from ${snapshot.metadata.sourceType})`,
     );
