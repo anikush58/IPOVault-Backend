@@ -43,6 +43,84 @@ export interface CreateJobDto {
   ipoId: string;
   identifierType?: AllotmentIdentifierType;
   identifierValues?: string[];
+  forceRefresh?: boolean;
+}
+
+const DEFINITIVE_REUSABLE_STATUSES: AllotmentResultStatus[] = [
+  AllotmentResultStatus.ALLOTTED,
+  AllotmentResultStatus.PARTIALLY_ALLOTTED,
+  AllotmentResultStatus.NOT_ALLOTTED,
+];
+
+function isReusableCachedOutcome(
+  status: AllotmentResultStatus,
+  allotmentAvailableAt: Date | null | undefined,
+  checkedAt: Date | null | undefined,
+): boolean {
+  if (DEFINITIVE_REUSABLE_STATUSES.includes(status)) {
+    return true;
+  }
+  if (
+    status === AllotmentResultStatus.APPLICATION_NOT_FOUND &&
+    allotmentAvailableAt &&
+    checkedAt
+  ) {
+    return checkedAt.getTime() >= allotmentAvailableAt.getTime();
+  }
+  return false;
+}
+
+function getStatusRank(status: AllotmentResultStatus): number {
+  switch (status) {
+    case AllotmentResultStatus.ALLOTTED:
+    case AllotmentResultStatus.PARTIALLY_ALLOTTED:
+      return 4;
+    case AllotmentResultStatus.NOT_ALLOTTED:
+      return 3;
+    case AllotmentResultStatus.APPLICATION_NOT_FOUND:
+    case AllotmentResultStatus.NOT_YET_AVAILABLE:
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+function formatJobItemResponse(item: {
+  id: string;
+  maskedId: string;
+  status: AllotmentResultStatus | string;
+  sharesApplied?: number | null;
+  sharesAllotted?: number | null;
+  errorMessage?: string | null;
+  checkedAt?: Date | null;
+  categoryResults?: unknown;
+}) {
+  let categoryResults = item.categoryResults;
+  let cleanErrorMessage = item.errorMessage ?? null;
+
+  if (
+    !categoryResults &&
+    cleanErrorMessage &&
+    cleanErrorMessage.startsWith('CAT_RESULTS:')
+  ) {
+    try {
+      categoryResults = JSON.parse(cleanErrorMessage.slice(12));
+      cleanErrorMessage = null;
+    } catch {
+      // Keep cleanErrorMessage unchanged on parse error
+    }
+  }
+
+  return {
+    id: item.id,
+    maskedId: item.maskedId,
+    status: item.status,
+    sharesApplied: item.sharesApplied ?? null,
+    sharesAllotted: item.sharesAllotted ?? null,
+    errorMessage: cleanErrorMessage,
+    checkedAt: item.checkedAt ?? null,
+    categoryResults: categoryResults || undefined,
+  };
 }
 
 export interface CreateJobDispatchOptions {
@@ -100,6 +178,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
       ipoId,
       identifierValues: explicitValues,
       identifierType = AllotmentIdentifierType.PAN,
+      forceRefresh = false,
     } = dto;
 
     const hasExplicitValues = Boolean(
@@ -181,25 +260,132 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
     }
 
     const resolvedIpoId = String(ipo.id);
+    const allotmentAvailableAt =
+      (ipo as { allotmentResultAvailableAt?: Date | null })
+        ?.allotmentResultAvailableAt ?? null;
+
+    // Deduplicate target identifiers while preserving order
+    const seenHashes = new Set<string>();
+    const uniqueTargets: Array<{ value: string; hash: string }> = [];
+    for (const val of targetValues) {
+      const normalizedVal = val.trim().toUpperCase();
+      const h = hashIdentifier(normalizedVal);
+      if (!seenHashes.has(h)) {
+        seenHashes.add(h);
+        uniqueTargets.push({ value: normalizedVal, hash: h });
+      }
+    }
+
+    // Reuse prior definitive Postgres results when forceRefresh is false so repeated
+    // checks for the same (ipoId, PAN) do not re-hit registrars or overload queues.
+    const cachedByHash = new Map<
+      string,
+      {
+        status: AllotmentResultStatus;
+        sharesApplied: number | null;
+        sharesAllotted: number | null;
+        categoryResults: Prisma.JsonValue | null;
+        errorMessage: string | null;
+        checkedAt: Date;
+      }
+    >();
+
+    if (
+      !forceRefresh &&
+      typeof this.prisma.allotmentCheckJobItem?.findMany === 'function' &&
+      uniqueTargets.length > 0
+    ) {
+      try {
+        const priorItems = await this.prisma.allotmentCheckJobItem.findMany({
+          where: {
+            job: { ipoId: resolvedIpoId },
+            identifierHash: { in: uniqueTargets.map((t) => t.hash) },
+            status: {
+              in: [
+                ...DEFINITIVE_REUSABLE_STATUSES,
+                ...(allotmentAvailableAt
+                  ? [AllotmentResultStatus.APPLICATION_NOT_FOUND]
+                  : []),
+              ],
+            },
+          },
+          orderBy: { checkedAt: 'desc' },
+          take: uniqueTargets.length * 4,
+        });
+
+        for (const item of priorItems) {
+          if (cachedByHash.has(item.identifierHash)) continue;
+          if (
+            isReusableCachedOutcome(
+              item.status,
+              allotmentAvailableAt,
+              item.checkedAt,
+            )
+          ) {
+            cachedByHash.set(item.identifierHash, {
+              status: item.status,
+              sharesApplied: item.sharesApplied ?? null,
+              sharesAllotted: item.sharesAllotted ?? null,
+              categoryResults: item.categoryResults ?? null,
+              errorMessage: item.errorMessage ?? null,
+              checkedAt: item.checkedAt ?? new Date(),
+            });
+          }
+        }
+      } catch (cacheLookupErr: unknown) {
+        this.logger.debug(
+          `Skipped prior item cache lookup for IPO ${resolvedIpoId}: ${(cacheLookupErr as Error)?.message || cacheLookupErr}`,
+        );
+      }
+    }
+
+    const uncachedTargets = uniqueTargets.filter(
+      (t) => !cachedByHash.has(t.hash),
+    );
+    const cachedCount = uniqueTargets.length - uncachedTargets.length;
+    const allCachedComplete = uncachedTargets.length === 0;
 
     // Create persistent job record bound to authenticated userId and resolved ipoId
     const job = await this.prisma.allotmentCheckJob.create({
       data: {
         ipoId: resolvedIpoId,
         userId: cleanUserId,
-        status: AllotmentJobStatus.QUEUED,
-        totalChecks: targetValues.length,
-        processedChecks: 0,
-        successfulChecks: 0,
+        status: allCachedComplete
+          ? AllotmentJobStatus.COMPLETED
+          : AllotmentJobStatus.QUEUED,
+        totalChecks: uniqueTargets.length,
+        processedChecks: cachedCount,
+        successfulChecks: cachedCount,
         failedChecks: 0,
         items: {
-          create: targetValues.map((val) => ({
-            identifierType:
-              identifierType as unknown as import('@prisma/client').AllotmentIdentifierType,
-            identifierHash: hashIdentifier(val),
-            maskedId: maskIdentifier(val, identifierType),
-            status: AllotmentResultStatus.UNKNOWN,
-          })),
+          create: uniqueTargets.map(({ value, hash }) => {
+            const cached = cachedByHash.get(hash);
+            if (cached) {
+              return {
+                identifierType:
+                  identifierType as unknown as import('@prisma/client').AllotmentIdentifierType,
+                identifierHash: hash,
+                maskedId: maskIdentifier(value, identifierType),
+                status: cached.status,
+                sharesApplied: cached.sharesApplied,
+                sharesAllotted: cached.sharesAllotted,
+                categoryResults:
+                  cached.categoryResults !== null &&
+                  cached.categoryResults !== undefined
+                    ? (cached.categoryResults as unknown as Prisma.InputJsonValue)
+                    : Prisma.DbNull,
+                errorMessage: cached.errorMessage,
+                checkedAt: cached.checkedAt,
+              };
+            }
+            return {
+              identifierType:
+                identifierType as unknown as import('@prisma/client').AllotmentIdentifierType,
+              identifierHash: hash,
+              maskedId: maskIdentifier(value, identifierType),
+              status: AllotmentResultStatus.UNKNOWN,
+            };
+          }),
         },
       },
       include: {
@@ -207,22 +393,33 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
+    if (allCachedComplete) {
+      this.logger.log(
+        `Fulfilled bulk allotment job ${job.id} for IPO ${ipoId} purely from ${cachedCount} cached results (User: ${cleanUserId})`,
+      );
+      return job;
+    }
+
     this.logger.log(
-      `Created bulk allotment job ${job.id} for IPO ${ipoId} (User: ${cleanUserId}, ${targetValues.length} items queued)`,
+      `Created bulk allotment job ${job.id} for IPO ${ipoId} (User: ${cleanUserId}, ${uncachedTargets.length} live + ${cachedCount} cached)`,
     );
 
     const priority = dispatchOptions?.priority ?? 1;
     const delayMs = dispatchOptions?.delayMs ?? 0;
+    const uncachedHashes = new Set(uncachedTargets.map((t) => t.hash));
+    const uncachedValues = uncachedTargets.map((t) => t.value);
 
     if (this.queueService?.isQueueActive()) {
       const encryptedByHash = new Map<string, string>();
       if (hasExplicitValues) {
-        for (const val of targetValues) {
-          encryptedByHash.set(hashIdentifier(val), encryptIdentifier(val));
+        for (const t of uncachedTargets) {
+          encryptedByHash.set(t.hash, encryptIdentifier(t.value));
         }
       }
 
-      const itemsToQueue = job.items || [];
+      const itemsToQueue = (job.items || []).filter((item) =>
+        uncachedHashes.has(item.identifierHash),
+      );
       await Promise.all(
         itemsToQueue.map((item) => {
           const payload: AllotmentQueueItemPayload = {
@@ -235,6 +432,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
               (item.identifierType as AllotmentIdentifierType) ||
               identifierType,
             identifierHash: item.identifierHash,
+            ...(forceRefresh ? { forceRefresh: true } : {}),
             ...(hasExplicitValues
               ? {
                   encryptedIdentifier: encryptedByHash.get(item.identifierHash),
@@ -254,16 +452,110 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
       if (delayMs > 0) {
         const timer = setTimeout(() => {
           this.pendingFallbackTimers.delete(timer);
-          void this.processJob(job.id, targetValues, concurrency);
+          void this.processJob(job.id, uncachedValues, concurrency, forceRefresh);
         }, delayMs);
         timer.unref?.();
         this.pendingFallbackTimers.add(timer);
       } else {
-        void this.processJob(job.id, targetValues, concurrency);
+        void this.processJob(job.id, uncachedValues, concurrency, forceRefresh);
       }
     }
 
     return job;
+  }
+
+  /**
+   * Returns the authenticated user's latest deduplicated saved allotment results
+   * per identifier for the given IPO so returning to an already-checked IPO loads instantly.
+   */
+  async getLatestIpoResults(ipoId: string, userId: string) {
+    if (!userId || typeof userId !== 'string' || !userId.trim()) {
+      throw new AppException(
+        ErrorCode.UNAUTHORIZED,
+        'Authentication is required to view saved allotment results',
+        401,
+      );
+    }
+    const cleanUserId = userId.trim();
+
+    let resolvedIpoId = ipoId;
+    const directIpo = await this.prisma.ipo
+      .findUnique({ where: { id: ipoId }, select: { id: true } })
+      .catch(() => null);
+    if (directIpo?.id) {
+      resolvedIpoId = directIpo.id;
+    } else if (typeof this.prisma.ipo.findFirst === 'function') {
+      const fuzzyIpo = await this.prisma.ipo.findFirst({
+        where: {
+          OR: [
+            { symbol: { equals: ipoId, mode: 'insensitive' } },
+            {
+              company: {
+                displayName: { contains: ipoId, mode: 'insensitive' },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (fuzzyIpo?.id) {
+        resolvedIpoId = fuzzyIpo.id;
+      }
+    }
+
+    const jobs = await this.prisma.allotmentCheckJob.findMany({
+      where: {
+        userId: cleanUserId,
+        ipoId: resolvedIpoId,
+      },
+      include: { items: true },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+    });
+
+    const latestByHash = new Map<
+      string,
+      (typeof jobs)[number]['items'][number]
+    >();
+    for (const job of jobs) {
+      for (const item of job.items || []) {
+        const existing = latestByHash.get(item.identifierHash);
+        if (!existing) {
+          latestByHash.set(item.identifierHash, item);
+          continue;
+        }
+        const existingRank = getStatusRank(existing.status);
+        const candidateRank = getStatusRank(item.status);
+        if (candidateRank > existingRank) {
+          latestByHash.set(item.identifierHash, item);
+        } else if (candidateRank === existingRank) {
+          const existingTs = existing.checkedAt
+            ? existing.checkedAt.getTime()
+            : 0;
+          const candidateTs = item.checkedAt ? item.checkedAt.getTime() : 0;
+          if (candidateTs > existingTs) {
+            latestByHash.set(item.identifierHash, item);
+          }
+        }
+      }
+    }
+
+    const items = Array.from(latestByHash.values()).map((it) =>
+      formatJobItemResponse(it),
+    );
+    const latestCheckedMs = items.reduce((max, it) => {
+      const ts = it.checkedAt ? new Date(it.checkedAt).getTime() : 0;
+      return ts > max ? ts : max;
+    }, 0);
+
+    return {
+      ipoId: resolvedIpoId,
+      jobId: jobs[0]?.id ?? null,
+      status: jobs[0]?.status ?? null,
+      lastCheckedAt:
+        latestCheckedMs > 0 ? new Date(latestCheckedMs).toISOString() : null,
+      items,
+    };
   }
 
   /**
@@ -330,35 +622,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
       progressMessage,
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
-      items: items.map((item) => {
-        let categoryResults = (item as { categoryResults?: unknown })
-          .categoryResults;
-        let cleanErrorMessage = item.errorMessage;
-
-        if (
-          !categoryResults &&
-          cleanErrorMessage &&
-          cleanErrorMessage.startsWith('CAT_RESULTS:')
-        ) {
-          try {
-            categoryResults = JSON.parse(cleanErrorMessage.slice(12));
-            cleanErrorMessage = null;
-          } catch {
-            // Keep cleanErrorMessage unchanged on parse error
-          }
-        }
-
-        return {
-          id: item.id,
-          maskedId: item.maskedId,
-          status: item.status,
-          sharesApplied: item.sharesApplied,
-          sharesAllotted: item.sharesAllotted,
-          errorMessage: cleanErrorMessage,
-          checkedAt: item.checkedAt,
-          categoryResults: categoryResults || undefined,
-        };
-      }),
+      items: items.map((item) => formatJobItemResponse(item)),
     };
   }
 
@@ -559,6 +823,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
         identifierValue: plaintextIdentifier,
         stickySessionId: payload.itemId,
         retryAttempt: context.attempt,
+        forceRefresh: payload.forceRefresh,
       });
 
       if (
@@ -779,6 +1044,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
     jobId: string,
     rawValues: string[],
     concurrency: number,
+    forceRefresh = false,
   ) {
     try {
       await this.prisma.allotmentCheckJob.update({
@@ -815,6 +1081,7 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
                     AllotmentIdentifierType.PAN,
                   identifierValue: val,
                   stickySessionId: item?.id,
+                  forceRefresh,
                 });
 
                 await this.persistItemOutcomeAndFinalizeJob(

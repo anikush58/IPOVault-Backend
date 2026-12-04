@@ -21,8 +21,8 @@ import {
 import { hashIdentifier, maskIdentifier } from './allotment.utils';
 import { AllotmentRepository } from './allotment.repository';
 
-const DEFAULT_RESULT_CACHE_TTL_MS = 900_000; // 15 minutes
-const DEFAULT_NOT_FOUND_CACHE_TTL_MS = 120_000; // 2 minutes
+const DEFAULT_RESULT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for definitive allotment outcomes
+const DEFAULT_NOT_FOUND_CACHE_TTL_MS = 120_000; // 2 minutes once allotment declared
 
 const DEFINITIVE_CACHEABLE_STATUSES = new Set<AllotmentStatus>([
   AllotmentStatus.ALLOTTED,
@@ -141,10 +141,9 @@ export class AllotmentService {
     }
 
     try {
-      const cachedResult = await this.getCachedResult(
-        request.ipoId,
-        request.identifierValue,
-      );
+      const cachedResult = request.forceRefresh
+        ? null
+        : await this.getCachedResult(request.ipoId, request.identifierValue);
       if (cachedResult) {
         await this.repository.logCheckAttempt(
           request.ipoId,

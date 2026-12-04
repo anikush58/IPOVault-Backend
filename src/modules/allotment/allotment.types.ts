@@ -79,6 +79,7 @@ export interface CheckAllotmentRequest {
   requireLiveActiveList?: boolean;
   stickySessionId?: string;
   retryAttempt?: number;
+  forceRefresh?: boolean;
 }
 
 /**

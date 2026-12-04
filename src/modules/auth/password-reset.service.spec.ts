@@ -66,6 +66,7 @@ describe('PasswordResetService', () => {
   it('sends 6-digit OTP, verifies code, updates Firebase password, and blocks replay', async () => {
     const reqRes = await service.requestOtp('investor@ipovault.in');
     expect(reqRes.sent).toBe(true);
+    expect(reqRes.expiresInSeconds).toBe(300);
     expect(reqRes.challengeToken).toBeTruthy();
     expect(emailDeliveryMock.sendPasswordResetOtp).toHaveBeenCalledTimes(1);
     expect(capturedOtp).toMatch(/^\d{6}$/);

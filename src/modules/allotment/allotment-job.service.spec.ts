@@ -3,7 +3,7 @@ import { AllotmentJobStatus, AllotmentResultStatus } from '@prisma/client';
 import { AllotmentJobService } from './allotment-job.service';
 import { AllotmentService } from './allotment.service';
 import { AllotmentIdentifierType, AllotmentStatus } from './allotment.types';
-import { encryptPan } from './allotment.utils';
+import { encryptPan, hashIdentifier } from './allotment.utils';
 import { AppException } from '../../common/errors/app.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { RegistrarResolver } from './registrar.resolver';
@@ -304,5 +304,179 @@ describe('AllotmentJobService Bulk Orchestration & Security Tests', () => {
         'user-A',
       ),
     ).rejects.toThrow(AppException);
+  });
+
+  it('17. should reuse prior definitive Postgres results and only query uncached delta PANs unless forceRefresh is true', async () => {
+    const pan1 = 'ABCDE1234F';
+    const pan2 = 'FGHIJ5678K';
+    const hash1 = hashIdentifier(pan1);
+    const cachedCheckedAt = new Date('2026-12-01T10:00:00.000Z');
+
+    prismaMock.ipo.findUnique.mockResolvedValue({
+      id: 'ipo-cached-1',
+      allotmentResultAvailableAt: new Date('2026-12-01T08:00:00.000Z'),
+    });
+    (prismaMock.allotmentCheckJobItem as any).findMany = jest
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: 'prev-item-1',
+          identifierHash: hash1,
+          maskedId: 'ABCDE****F',
+          status: AllotmentResultStatus.ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 100,
+          categoryResults: [{ category: 'RETAIL', status: 'ALLOTTED', sharesAllotted: 100 }],
+          errorMessage: null,
+          checkedAt: cachedCheckedAt,
+        },
+      ]);
+
+    prismaMock.allotmentCheckJob.update.mockResolvedValue({
+      id: 'job-delta-1',
+      processedChecks: 2,
+      totalChecks: 2,
+      failedChecks: 0,
+      successfulChecks: 2,
+      userId: 'user-A',
+    });
+    prismaMock.allotmentCheckJob.create.mockImplementation(({ data }: any) => {
+      const created = {
+        id: 'job-delta-1',
+        userId: data.userId,
+        ipoId: data.ipoId,
+        status: data.status,
+        totalChecks: data.totalChecks,
+        processedChecks: data.processedChecks,
+        successfulChecks: data.successfulChecks,
+        failedChecks: data.failedChecks,
+        items: (data.items?.create || []).map((it: any, idx: number) => ({
+          id: `item-${idx}`,
+          ...it,
+        })),
+      };
+      prismaMock.allotmentCheckJob.findUnique.mockResolvedValue(created);
+      return created;
+    });
+
+    allotmentServiceMock.checkAllotment.mockResolvedValue({
+      status: AllotmentStatus.NOT_ALLOTTED,
+      sharesApplied: 100,
+      sharesAllotted: 0,
+      sourceCode: 'KFINTECH',
+      checkedAt: new Date(),
+    });
+
+    const job = await jobService.createJob(
+      {
+        ipoId: 'ipo-cached-1',
+        identifierValues: [pan1, pan2],
+      },
+      'user-A',
+    );
+
+    expect(job.totalChecks).toBe(2);
+    expect(job.processedChecks).toBe(1);
+    expect(job.successfulChecks).toBe(1);
+    // Allow fallback processJob microtasks to flush
+    await new Promise((r) => setTimeout(r, 20));
+    expect(allotmentServiceMock.checkAllotment).toHaveBeenCalledTimes(1);
+    expect(allotmentServiceMock.checkAllotment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifierValue: pan2,
+      }),
+    );
+
+    // When ALL PANs are cached, completes synchronously with 0 registrar calls
+    (prismaMock.allotmentCheckJobItem as any).findMany.mockResolvedValueOnce([
+      {
+        id: 'prev-item-1',
+        identifierHash: hash1,
+        maskedId: 'ABCDE****F',
+        status: AllotmentResultStatus.ALLOTTED,
+        sharesApplied: 100,
+        sharesAllotted: 100,
+        categoryResults: null,
+        errorMessage: null,
+        checkedAt: cachedCheckedAt,
+      },
+    ]);
+    allotmentServiceMock.checkAllotment.mockClear();
+
+    const instantJob = await jobService.createJob(
+      {
+        ipoId: 'ipo-cached-1',
+        identifierValues: [pan1],
+      },
+      'user-A',
+    );
+
+    expect(instantJob.status).toBe(AllotmentJobStatus.COMPLETED);
+    expect(instantJob.processedChecks).toBe(1);
+    expect(allotmentServiceMock.checkAllotment).not.toHaveBeenCalled();
+
+    // forceRefresh: true bypasses DB cache and invokes registrar
+    await jobService.createJob(
+      {
+        ipoId: 'ipo-cached-1',
+        identifierValues: [pan1],
+        forceRefresh: true,
+      },
+      'user-A',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(allotmentServiceMock.checkAllotment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifierValue: pan1,
+        forceRefresh: true,
+      }),
+    );
+  });
+
+  it('18. should merge latest saved IPO results across user jobs in getLatestIpoResults', async () => {
+    prismaMock.ipo.findUnique.mockResolvedValue({ id: 'ipo-hist-1' });
+    (prismaMock.allotmentCheckJob as any).findMany = jest.fn().mockResolvedValue([
+      {
+        id: 'job-newer',
+        status: AllotmentJobStatus.COMPLETED,
+        items: [
+          {
+            id: 'i-new',
+            identifierHash: 'hash-2',
+            maskedId: 'FGHIJ****K',
+            status: AllotmentResultStatus.NOT_ALLOTTED,
+            sharesApplied: 100,
+            sharesAllotted: 0,
+            checkedAt: new Date('2026-12-02T09:00:00.000Z'),
+          },
+        ],
+      },
+      {
+        id: 'job-older',
+        status: AllotmentJobStatus.COMPLETED,
+        items: [
+          {
+            id: 'i-old',
+            identifierHash: 'hash-1',
+            maskedId: 'ABCDE****F',
+            status: AllotmentResultStatus.ALLOTTED,
+            sharesApplied: 100,
+            sharesAllotted: 100,
+            categoryResults: [{ category: 'RETAIL', status: 'ALLOTTED', sharesAllotted: 100 }],
+            checkedAt: new Date('2026-12-01T09:00:00.000Z'),
+          },
+        ],
+      },
+    ]);
+
+    const latest = await jobService.getLatestIpoResults('ipo-hist-1', 'user-A');
+    expect(latest.ipoId).toBe('ipo-hist-1');
+    expect(latest.items).toHaveLength(2);
+    expect(latest.items.find((it) => it.maskedId === 'ABCDE****F')?.status).toBe(
+      AllotmentResultStatus.ALLOTTED,
+    );
+    expect(latest.items.find((it) => it.maskedId === 'FGHIJ****K')?.status).toBe(
+      AllotmentResultStatus.NOT_ALLOTTED,
+    );
   });
 });

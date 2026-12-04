@@ -193,7 +193,7 @@ If you did not request this deletion, you can safely ignore this email. Your acc
   async sendPasswordResetOtp(
     recipientEmail: string,
     otpCode: string,
-    expiresInMinutes = 10,
+    expiresInMinutes = 5,
   ): Promise<SendEmailResult> {
     if (!recipientEmail || !recipientEmail.includes('@')) {
       throw new AppException(
@@ -220,7 +220,6 @@ If you did not request this deletion, you can safely ignore this email. Your acc
       return { skipped: true };
     }
 
-    const spacedDigits = otpCode.split('').join(' ');
     const subject = `${otpCode} is your IPOVault verification code`;
     const text = `Hello,
 
@@ -249,9 +248,9 @@ If you didn't request a password reset, you can safely ignore this email. Your a
     <p style="color: #475569; font-size: 14.5px; line-height: 1.6; margin: 0 0 24px;">
       Enter the 6-digit verification code below inside IPOVault to reset the password for <strong style="color: #0f172a;">${escapeHtml(maskedEmail)}</strong>.
     </p>
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 16px; text-align: center; margin-bottom: 24px;">
-      <div style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0f172a;">
-        ${escapeHtml(spacedDigits)}
+    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 12px; text-align: center; margin-bottom: 24px;">
+      <div style="display: inline-block; white-space: nowrap; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 26px; font-weight: 700; letter-spacing: 6px; padding-left: 6px; color: #0f172a;">
+        ${escapeHtml(otpCode)}
       </div>
       <div style="color: #64748b; font-size: 12px; margin-top: 10px;">
         Expires in ${expiresInMinutes} minutes

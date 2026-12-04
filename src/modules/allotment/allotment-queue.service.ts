@@ -60,6 +60,7 @@ export interface AllotmentQueueItemPayload {
   identifierType: AllotmentIdentifierType;
   identifierHash: string;
   encryptedIdentifier?: string;
+  forceRefresh?: boolean;
 }
 
 export interface AllotmentEnqueueOptions {

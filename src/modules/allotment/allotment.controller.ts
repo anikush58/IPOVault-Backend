@@ -54,6 +54,14 @@ export class AllotmentController {
     return this.allotmentIntelligenceService.getJobIntelligence(id, userId);
   }
 
+  @Get('ipos/:id/latest')
+  async getLatestIpoAllotmentResults(
+    @Param('id') id: string,
+    @CurrentUser('uid') userId: string,
+  ) {
+    return this.allotmentJobService.getLatestIpoResults(id, userId);
+  }
+
   @Get('ipos/:id/intelligence')
   async getIpoAllotmentIntelligence(
     @Param('id') id: string,
@@ -129,6 +137,7 @@ export class AllotmentController {
         ipoId: validated.ipoId,
         identifierType: validated.identifierType,
         identifierValues: validated.identifierValues,
+        forceRefresh: validated.forceRefresh,
       },
       userId,
     );

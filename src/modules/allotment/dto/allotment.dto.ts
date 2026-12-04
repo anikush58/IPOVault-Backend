@@ -44,6 +44,7 @@ export const createAllotmentJobBodySchema = z.object({
     .optional()
     .default(AllotmentIdentifierType.PAN),
   identifierValues: z.array(z.string().trim().min(3)).optional(),
+  forceRefresh: z.boolean().optional().default(false),
 });
 
 export type CreateAllotmentJobBodyDto = z.infer<

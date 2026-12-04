@@ -43,7 +43,7 @@ interface StoredOtpChallenge {
   expiresAt: number;
 }
 
-const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
 const RESET_CONFIRM_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
 const RESEND_COOLDOWN_SECONDS = 45;
 const MIN_REQUEST_INTERVAL_MS = 30 * 1000;
