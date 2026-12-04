@@ -16,6 +16,7 @@ import { UserService } from './user.service';
 import { UserEntitlementService } from './user-entitlement.service';
 import { UserFeedbackService } from './user-feedback.service';
 import { syncPansBodySchema } from './dto/sync-pans.dto';
+import { syncApplicationsBodySchema } from './dto/sync-applications.dto';
 import { submitFeedbackBodySchema } from './dto/user-feedback.dto';
 import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -81,6 +82,25 @@ export class UserController {
   @HttpCode(HttpStatus.OK)
   async deleteAllPans(@CurrentUser('uid') userId: string) {
     return this.userService.deleteAllPans(userId);
+  }
+
+  @Post('applications/sync')
+  @HttpCode(HttpStatus.OK)
+  async syncApplications(
+    @Body() body: unknown,
+    @CurrentUser('uid') userId: string,
+  ) {
+    const validated = syncApplicationsBodySchema.parse(body);
+    return this.userService.syncApplications(userId, validated);
+  }
+
+  @Delete('applications/:ipoId')
+  @HttpCode(HttpStatus.OK)
+  async removeApplication(
+    @Param('ipoId') ipoId: string,
+    @CurrentUser('uid') userId: string,
+  ) {
+    return this.userService.removeApplication(userId, ipoId);
   }
 
   /**

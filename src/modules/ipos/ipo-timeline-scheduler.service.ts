@@ -31,6 +31,11 @@ import { NotificationOrchestratorService } from '../notifications/notification-o
 import { IpoGuruService } from '../ipo-guru/ipo-guru.service';
 import { AllotmentJobService } from '../allotment/allotment-job.service';
 import {
+  AutoAllotmentDispatcherService,
+  executeAllotmentOutAndAutoChecksDispatch,
+  executeTriggerAutomaticUserAllotmentChecks,
+} from '../allotment/auto-allotment-dispatcher.service';
+import {
   AllotmentIdentifierType,
   AllotmentStatus,
   CheckAllotmentRequest,
@@ -191,6 +196,8 @@ export class IpoTimelineSchedulerService
     private readonly registry?: RegistrarAdapterRegistry,
     @Optional()
     private readonly redisService?: RedisService,
+    @Optional()
+    private readonly autoAllotmentDispatcher?: AutoAllotmentDispatcherService,
   ) {
     const explicitStatePath = process.env.ALLOTMENT_BACKFILL_STATE_PATH?.trim();
     const isTestEnv = process.env.NODE_ENV === 'test';
@@ -335,6 +342,7 @@ export class IpoTimelineSchedulerService
       listingPriceCount: 0,
     };
     const todayStr = getNowInIST(now).dateStr;
+    let liveUnmappedProbeExecutedInTick = false;
 
     const ipos = await this.prisma.ipo.findMany({
       where: {
@@ -556,18 +564,40 @@ export class IpoTimelineSchedulerService
 
         if (pollingStartThreshold && now >= pollingStartThreshold) {
           // Check 5-minute per-IPO polling throttle (300,000 ms) within standard window,
-          // or 60-minute throttle if past scheduled window but still awaiting allotment
+          // or 60-minute throttle if past scheduled window or previously unmapped/conflicting/disabled
+          const prevReason = this.lastAllotmentCheckReason.get(ipo.id);
+          const isUnmappedOrBlocked =
+            prevReason === 'registrar_unmapped' ||
+            prevReason === 'conflicting_metadata' ||
+            prevReason === 'disabled_by_config';
           const isPastWindow = pollingEndThreshold ? now > pollingEndThreshold : false;
-          const throttleMs = isPastWindow ? 3_600_000 : 300_000;
+          const throttleMs =
+            isPastWindow || isUnmappedOrBlocked ? 3_600_000 : 300_000;
           const lastPoll = this.lastAllotmentPollingAt.get(ipo.id) ?? 0;
           const elapsed = now.getTime() - lastPoll;
 
           if (elapsed >= throttleMs || lastPoll === 0) {
             this.lastAllotmentPollingAt.set(ipo.id, now.getTime());
 
+            const hasKnownRegistrar = Boolean(
+              ipo.allotmentConfig?.registrar ||
+                ipo.participants?.some(
+                  (p) => p.role === ParticipantRole.REGISTRAR,
+                ) ||
+                ipo.sourceIdentities?.some(
+                  (s) => s.source?.sourceType === 'REGISTRAR',
+                ),
+            );
+            const skipForceRefresh =
+              !hasKnownRegistrar && liveUnmappedProbeExecutedInTick;
+            if (!hasKnownRegistrar && !liveUnmappedProbeExecutedInTick) {
+              liveUnmappedProbeExecutedInTick = true;
+            }
+
             const checkDetail =
-              await this.checkAllotmentAvailabilityDetailed(ipo);
-            const prevReason = this.lastAllotmentCheckReason.get(ipo.id);
+              await this.checkAllotmentAvailabilityDetailed(ipo, {
+                skipForceRefresh,
+              });
             this.lastAllotmentCheckReason.set(ipo.id, checkDetail.reason);
 
             if (checkDetail.confirmed) {
@@ -1609,252 +1639,36 @@ export class IpoTimelineSchedulerService
   }
 
   private dispatchAllotmentOutAndAutoChecks(ipoId: string): void {
-    if (this.notificationOrchestrator) {
-      const promise = this.allotmentJobService
-        ? this.notificationOrchestrator.processAllotmentOutEvent(ipoId)
-        : this.notificationOrchestrator.processAllotmentOutEvent(ipoId, {
-            excludeAutoCheckedProUsers: false,
-          });
-      promise.catch((notifErr: unknown) => {
-        this.logger.error(
-          `Failed to orchestrate allotment out notification for IPO ${ipoId} (isolated): ${(notifErr as Error)?.message || notifErr}`,
-        );
-      });
+    if (this.autoAllotmentDispatcher) {
+      this.autoAllotmentDispatcher.dispatchAllotmentOutAndAutoChecks(ipoId);
+      return;
     }
 
-    this.triggerAutomaticUserAllotmentChecks(ipoId).catch(
-      (checkErr: unknown) => {
-        this.logger.error(
-          `Failed to trigger automatic user allotment checks for IPO ${ipoId} (isolated): ${(checkErr as Error)?.message || checkErr}`,
-        );
-      },
-    );
+    executeAllotmentOutAndAutoChecksDispatch(ipoId, {
+      prisma: this.prisma,
+      allotmentJobService: this.allotmentJobService,
+      notificationOrchestrator: this.notificationOrchestrator,
+      logger: this.logger,
+    });
   }
 
   /**
-   * Automatically discovers PRO users with applications or saved PANs for an IPO
-   * and queues background allotment checks in two waves upon ALLOTMENT_OUT:
-   * - Free / Non-Pro users are excluded and receive only the "Allotment Out" alert.
-   * - Wave 1 (immediate, high priority): PRO users with Applied/ACTIVE applications or IpoInvestment records for this ipoId.
-   * - Wave 2 (staggered delayed batches, low priority): remaining PRO UserSavedPan owners.
-   *
-   * Idempotent & Duplicate protected: Checks for recent jobs in last 24h.
-   * Failure isolated: Errors log diagnostics without failing caller.
+   * Automatically discovers applied users (with saved PANs and eligible tier) for an IPO
+   * and queues background allotment checks upon ALLOTMENT_OUT.
+   * Strictly performs zero auto allotment checks when no applications exist for `ipoId`.
    */
   public async triggerAutomaticUserAllotmentChecks(ipoId: string): Promise<number> {
-    if (!this.allotmentJobService) {
-      this.logger.debug(
-        `triggerAutomaticUserAllotmentChecks: AllotmentJobService not available, skipping automatic checks for ${ipoId}`,
+    if (this.autoAllotmentDispatcher) {
+      return this.autoAllotmentDispatcher.triggerAutomaticUserAllotmentChecks(
+        ipoId,
       );
-      return 0;
     }
 
-    try {
-      const ipoAppDelegate = (
-        this.prisma as unknown as {
-          ipoApplication?: {
-            findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
-          };
-        }
-      ).ipoApplication;
-
-      const [savedPanUsers, investmentUsers, activeApplicationUsers] =
-        await Promise.all([
-          this.prisma.userSavedPan.findMany({
-            select: { userId: true },
-            distinct: ['userId'],
-          }),
-          this.prisma.ipoInvestment.findMany({
-            where: { ipoId },
-            select: { brokerAccount: { select: { userId: true } } },
-          }),
-          typeof ipoAppDelegate?.findMany === 'function'
-            ? ipoAppDelegate
-                .findMany({
-                  where: {
-                    ipoId,
-                    status: { in: ['Applied', 'APPLIED', 'ACTIVE'] },
-                  },
-                  select: { userId: true },
-                })
-                .catch(() => [])
-            : Promise.resolve([]),
-        ]);
-
-      const wave1UserIds = new Set<string>();
-      for (const inv of investmentUsers) {
-        if (inv.brokerAccount?.userId && inv.brokerAccount.userId.trim()) {
-          wave1UserIds.add(inv.brokerAccount.userId.trim());
-        }
-      }
-      for (const app of activeApplicationUsers) {
-        if (app?.userId && app.userId.trim()) {
-          wave1UserIds.add(app.userId.trim());
-        }
-      }
-
-      const wave2UserIds = new Set<string>();
-      for (const sp of savedPanUsers) {
-        const uid = sp.userId?.trim();
-        if (uid && !wave1UserIds.has(uid)) {
-          wave2UserIds.add(uid);
-        }
-      }
-
-      if (wave1UserIds.size === 0 && wave2UserIds.size === 0) {
-        this.logger.debug(
-          `triggerAutomaticUserAllotmentChecks: No eligible users found for IPO ${ipoId}`,
-        );
-        return 0;
-      }
-
-      const allCandidateUserIds = Array.from(
-        new Set([...wave1UserIds, ...wave2UserIds]),
-      );
-
-      // Enforce Pro-only automatic allotment checks when userEntitlement delegate is present
-      // (unless LAUNCH_PRO_ENABLED=true in backend env during Phase 1 Early Access)
-      let proUserIdSet: Set<string> | null = null;
-      const launchProActive = process.env.LAUNCH_PRO_ENABLED === 'true';
-      const entitlementDelegate = (
-        this.prisma as unknown as {
-          userEntitlement?: {
-            findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
-          };
-        }
-      ).userEntitlement;
-      if (
-        !launchProActive &&
-        typeof entitlementDelegate?.findMany === 'function' &&
-        allCandidateUserIds.length > 0
-      ) {
-        const proRows = await entitlementDelegate.findMany({
-          where: {
-            tier: 'PRO',
-            revokedAt: null,
-            userId: { in: allCandidateUserIds },
-          },
-          select: { userId: true },
-        });
-        proUserIdSet = new Set(
-          proRows.map((r) => r.userId?.trim()).filter(Boolean) as string[],
-        );
-      }
-
-      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const filterEligibleUsers = async (userIds: Set<string>): Promise<string[]> => {
-        const eligible: string[] = [];
-        for (const userId of userIds) {
-          if (proUserIdSet && !proUserIdSet.has(userId)) {
-            continue;
-          }
-          const existingJob = await this.prisma.allotmentCheckJob.findFirst({
-            where: {
-              ipoId,
-              userId,
-              createdAt: { gte: oneDayAgo },
-            },
-          });
-          if (!existingJob) {
-            eligible.push(userId);
-          }
-        }
-        return eligible;
-      };
-
-      const [eligibleWave1, eligibleWave2] = await Promise.all([
-        filterEligibleUsers(wave1UserIds),
-        filterEligibleUsers(wave2UserIds),
-      ]);
-
-      let queuedCount = 0;
-
-      // Wave 1: Immediate high-priority dispatch
-      for (const userId of eligibleWave1) {
-        try {
-          await this.allotmentJobService.createJob(
-            { ipoId, identifierType: AllotmentIdentifierType.PAN },
-            userId,
-            { priority: WAVE1_PRIORITY, delayMs: 0 },
-          );
-          queuedCount++;
-          this.logger.log(
-            `[Auto Allotment Check] Queued Wave 1 immediate check for user ${userId} on IPO ${ipoId}`,
-          );
-        } catch (jobErr: unknown) {
-          this.logger.debug(
-            `Wave 1 automated allotment check could not be queued for user ${userId} on IPO ${ipoId}: ${(jobErr as Error)?.message || jobErr}`,
-          );
-        }
-      }
-
-      // Wave 2: Staggered low-priority delayed batches for remaining saved PAN users
-      if (eligibleWave2.length > 0) {
-        const rawBatchSize = Number(process.env.ALLOTMENT_WAVE2_BATCH_SIZE);
-        const batchSize =
-          Number.isFinite(rawBatchSize) && rawBatchSize > 0
-            ? Math.floor(rawBatchSize)
-            : 25;
-
-        const rawInitialDelay = Number(
-          process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS,
-        );
-        const initialDelayMs =
-          Number.isFinite(rawInitialDelay) && rawInitialDelay >= 0
-            ? Math.floor(rawInitialDelay)
-            : 30_000;
-
-        const rawStaggerWindow = Number(
-          process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS,
-        );
-        const staggerWindowMs =
-          Number.isFinite(rawStaggerWindow) && rawStaggerWindow >= 0
-            ? Math.floor(rawStaggerWindow)
-            : 600_000;
-
-        const batches: string[][] = [];
-        for (let i = 0; i < eligibleWave2.length; i += batchSize) {
-          batches.push(eligibleWave2.slice(i, i + batchSize));
-        }
-
-        const totalBatches = batches.length;
-        for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
-          const batchDelayMs =
-            totalBatches === 1
-              ? initialDelayMs
-              : initialDelayMs +
-                Math.round(
-                  (batchIdx / (totalBatches - 1)) *
-                    Math.max(0, staggerWindowMs - initialDelayMs),
-                );
-
-          for (const userId of batches[batchIdx]) {
-            try {
-              await this.allotmentJobService.createJob(
-                { ipoId, identifierType: AllotmentIdentifierType.PAN },
-                userId,
-                { priority: WAVE2_PRIORITY, delayMs: batchDelayMs },
-              );
-              queuedCount++;
-              this.logger.log(
-                `[Auto Allotment Check] Queued Wave 2 check (batch ${batchIdx + 1}/${totalBatches}, delay=${batchDelayMs}ms) for user ${userId} on IPO ${ipoId}`,
-              );
-            } catch (jobErr: unknown) {
-              this.logger.debug(
-                `Wave 2 automated allotment check could not be queued for user ${userId} on IPO ${ipoId}: ${(jobErr as Error)?.message || jobErr}`,
-              );
-            }
-          }
-        }
-      }
-
-      return queuedCount;
-    } catch (err: unknown) {
-      this.logger.error(
-        `Failed to trigger automated user allotment checks for IPO ${ipoId} (isolated): ${(err as Error)?.message || err}`,
-        (err as Error)?.stack,
-      );
-      return 0;
-    }
+    return executeTriggerAutomaticUserAllotmentChecks(ipoId, {
+      prisma: this.prisma,
+      allotmentJobService: this.allotmentJobService,
+      notificationOrchestrator: this.notificationOrchestrator,
+      logger: this.logger,
+    });
   }
 }

@@ -132,10 +132,13 @@ export interface CreateJobDispatchOptions {
 export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AllotmentJobService.name);
   private readonly pendingFallbackTimers = new Set<NodeJS.Timeout>();
+  private staleReaperStartupTimer: NodeJS.Timeout | null = null;
+  private staleReaperInterval: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly resolver: RegistrarResolver,
+    @Inject(forwardRef(() => AllotmentService))
     private readonly allotmentService: AllotmentService,
     @Optional()
     @Inject(forwardRef(() => NotificationOrchestratorService))
@@ -148,9 +151,30 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
     this.queueService?.registerItemProcessor((payload, context) =>
       this.processQueuedItem(payload, context),
     );
+
+    if (process.env.NODE_ENV !== 'test') {
+      this.staleReaperStartupTimer = setTimeout(() => {
+        this.staleReaperStartupTimer = null;
+        void this.recoverStaleJobs();
+      }, 15_000);
+      this.staleReaperStartupTimer.unref?.();
+
+      this.staleReaperInterval = setInterval(() => {
+        void this.recoverStaleJobs();
+      }, 10 * 60 * 1000);
+      this.staleReaperInterval.unref?.();
+    }
   }
 
   onModuleDestroy(): void {
+    if (this.staleReaperStartupTimer) {
+      clearTimeout(this.staleReaperStartupTimer);
+      this.staleReaperStartupTimer = null;
+    }
+    if (this.staleReaperInterval) {
+      clearInterval(this.staleReaperInterval);
+      this.staleReaperInterval = null;
+    }
     for (const timer of this.pendingFallbackTimers) {
       clearTimeout(timer);
     }
@@ -397,6 +421,15 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `Fulfilled bulk allotment job ${job.id} for IPO ${ipoId} purely from ${cachedCount} cached results (User: ${cleanUserId})`,
       );
+      if (this.notificationOrchestrator) {
+        try {
+          await this.notificationOrchestrator.processAllotmentJob(job.id);
+        } catch (notifErr: unknown) {
+          this.logger.error(
+            `Failed to orchestrate cached allotment notifications for job ${job.id} (isolated): ${(notifErr as Error)?.message || notifErr}`,
+          );
+        }
+      }
       return job;
     }
 
@@ -787,6 +820,135 @@ export class AllotmentJobService implements OnModuleInit, OnModuleDestroy {
     }
 
     return this.getJob(jobId, userId);
+  }
+
+  /**
+   * Recovers jobs stranded in QUEUED or RUNNING (e.g. after in-memory timer loss on restart)
+   * by closing uncompleted items as TEMPORARY_ERROR and triggering fallback notifications.
+   */
+  public async recoverStaleJobs(
+    maxAgeMs: number = 15 * 60 * 1000,
+  ): Promise<number> {
+    if (typeof this.prisma.allotmentCheckJob?.findMany !== 'function') {
+      return 0;
+    }
+
+    const staleBefore = new Date(Date.now() - maxAgeMs);
+    try {
+      const staleJobs = await this.prisma.allotmentCheckJob.findMany({
+        where: {
+          status: {
+            in: [AllotmentJobStatus.QUEUED, AllotmentJobStatus.RUNNING],
+          },
+          updatedAt: { lt: staleBefore },
+        },
+        include: { items: true },
+        take: 50,
+      });
+
+      let recoveredCount = 0;
+      const now = new Date();
+      for (const job of staleJobs) {
+        const items = job.items || [];
+        const unfinishedIds = items
+          .filter(
+            (it) =>
+              it.status === AllotmentResultStatus.UNKNOWN ||
+              it.status === AllotmentResultStatus.RATE_LIMITED,
+          )
+          .map((it) => it.id);
+
+        if (
+          unfinishedIds.length > 0 &&
+          typeof this.prisma.allotmentCheckJobItem?.updateMany === 'function'
+        ) {
+          await this.prisma.allotmentCheckJobItem.updateMany({
+            where: { id: { in: unfinishedIds } },
+            data: {
+              status: AllotmentResultStatus.TEMPORARY_ERROR,
+              errorMessage:
+                'Allotment check interrupted or timed out before completion',
+              checkedAt: now,
+            },
+          });
+        }
+
+        const successStatuses = new Set<AllotmentResultStatus>([
+          AllotmentResultStatus.ALLOTTED,
+          AllotmentResultStatus.PARTIALLY_ALLOTTED,
+          AllotmentResultStatus.NOT_ALLOTTED,
+          AllotmentResultStatus.APPLICATION_NOT_FOUND,
+          AllotmentResultStatus.NOT_YET_AVAILABLE,
+        ]);
+
+        const successfulChecks = items.filter((it) =>
+          successStatuses.has(it.status),
+        ).length;
+        const failedChecks = Math.max(0, items.length - successfulChecks);
+        const totalChecks = Math.max(job.totalChecks, items.length);
+        const finalStatus =
+          failedChecks === 0
+            ? AllotmentJobStatus.COMPLETED
+            : successfulChecks > 0
+              ? AllotmentJobStatus.COMPLETED_WITH_ERRORS
+              : AllotmentJobStatus.FAILED;
+
+        let transitioned = true;
+        if (typeof this.prisma.allotmentCheckJob?.updateMany === 'function') {
+          const res = await this.prisma.allotmentCheckJob.updateMany({
+            where: {
+              id: job.id,
+              status: {
+                in: [AllotmentJobStatus.QUEUED, AllotmentJobStatus.RUNNING],
+              },
+            },
+            data: {
+              status: finalStatus,
+              processedChecks: totalChecks,
+              successfulChecks,
+              failedChecks,
+            },
+          });
+          transitioned = res.count > 0;
+        } else {
+          await this.prisma.allotmentCheckJob.update({
+            where: { id: job.id },
+            data: {
+              status: finalStatus,
+              processedChecks: totalChecks,
+              successfulChecks,
+              failedChecks,
+            },
+          });
+        }
+
+        if (transitioned) {
+          recoveredCount++;
+          if (this.notificationOrchestrator && job.userId) {
+            try {
+              await this.notificationOrchestrator.processAllotmentJob(job.id);
+            } catch (notifErr: unknown) {
+              this.logger.error(
+                `Failed to notify stale recovered job ${job.id} (isolated): ${(notifErr as Error)?.message || notifErr}`,
+              );
+            }
+          }
+        }
+      }
+
+      if (recoveredCount > 0) {
+        this.logger.warn(
+          `[AllotmentJobReaper] Recovered ${recoveredCount} stale allotment check jobs`,
+        );
+      }
+
+      return recoveredCount;
+    } catch (err: unknown) {
+      this.logger.debug(
+        `Stale allotment job recovery skipped: ${(err as Error)?.message || err}`,
+      );
+      return 0;
+    }
   }
 
   /**

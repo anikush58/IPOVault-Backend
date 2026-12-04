@@ -9,6 +9,7 @@ import { BigshareRegistrarAdapter } from './adapters/bigshare-registrar.adapter'
 import { RegistrarAdapterRegistry } from './adapters/registrar-adapter.registry';
 import { AllotmentRepository } from './allotment.repository';
 import { AllotmentService } from './allotment.service';
+import { AutoAllotmentDispatcherService } from './auto-allotment-dispatcher.service';
 import { AllotmentIdentifierType, AllotmentStatus } from './allotment.types';
 import { RegistrarResolver } from './registrar.resolver';
 
@@ -3306,6 +3307,68 @@ describe('AllotmentService & Resolver Integration', () => {
           prismaMock.ipoAllotmentConfig as unknown as { upsert?: jest.Mock }
         ).upsert;
       }
+    });
+
+    it('dispatches auto allotment checks when availability probe transitions IPO to ALLOTMENT_COMPLETED', async () => {
+      const dispatcherMock = {
+        dispatchAllotmentOutAndAutoChecks: jest.fn(),
+      };
+      const localModule: TestingModule = await Test.createTestingModule({
+        providers: [
+          AllotmentService,
+          RegistrarResolver,
+          RegistrarAdapterRegistry,
+          KfinRegistrarAdapter,
+          MufgIntimeRegistrarAdapter,
+          MaashitlaRegistrarAdapter,
+          SkylineRegistrarAdapter,
+          PurvaRegistrarAdapter,
+          BigshareRegistrarAdapter,
+          { provide: PrismaService, useValue: prismaMock },
+          { provide: AllotmentRepository, useValue: repositoryMock },
+          {
+            provide: AutoAllotmentDispatcherService,
+            useValue: dispatcherMock,
+          },
+        ],
+      }).compile();
+
+      const localService = localModule.get<AllotmentService>(AllotmentService);
+      const localKfin = moduleAdapterForTest(localService);
+      const kfinSpy = jest
+        .spyOn(localKfin, 'resolveRegistrarIpoCode')
+        .mockResolvedValue('94818267561');
+
+      prismaMock.ipo.findUnique.mockResolvedValue({
+        id: '77777777-7777-4777-8777-777777777701',
+        status: 'ALLOTMENT_PENDING',
+        allotmentResultAvailableAt: null,
+        company: { displayName: 'Probe Trigger Ltd', legalName: 'Probe Trigger Ltd' },
+        allotmentConfig: {
+          registrar: 'KFINTECH',
+          registrarIpoCode: null,
+          enabled: true,
+        },
+        sourceIdentities: [],
+        participants: [],
+        lifecycleEvents: [],
+      });
+      prismaMock.ipo.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.ipoAllotmentConfig.findUnique.mockResolvedValue({
+        registrar: 'KFINTECH',
+        registrarIpoCode: null,
+        enabled: true,
+      });
+
+      const res = await localService.checkIpoAllotmentAvailability(
+        '77777777-7777-4777-8777-777777777701',
+      );
+      expect(res.available).toBe(true);
+      expect(res.status).toBe('ALLOTMENT_COMPLETED');
+      expect(
+        dispatcherMock.dispatchAllotmentOutAndAutoChecks,
+      ).toHaveBeenCalledWith('77777777-7777-4777-8777-777777777701');
+      kfinSpy.mockRestore();
     });
   });
 });

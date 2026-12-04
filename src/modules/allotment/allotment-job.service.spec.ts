@@ -7,6 +7,7 @@ import { encryptPan, hashIdentifier } from './allotment.utils';
 import { AppException } from '../../common/errors/app.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { RegistrarResolver } from './registrar.resolver';
+import { NotificationOrchestratorService } from '../notifications/notification-orchestrator.service';
 
 describe('AllotmentJobService Bulk Orchestration & Security Tests', () => {
   let jobService: AllotmentJobService;
@@ -478,5 +479,131 @@ describe('AllotmentJobService Bulk Orchestration & Security Tests', () => {
     expect(latest.items.find((it) => it.maskedId === 'FGHIJ****K')?.status).toBe(
       AllotmentResultStatus.NOT_ALLOTTED,
     );
+  });
+
+  it('19. should trigger NotificationOrchestrator when createJob completes purely from cache', async () => {
+    const pan1 = 'ABCDE1234F';
+    const pan1Hash = hashIdentifier(pan1);
+    const notifMock = {
+      processAllotmentJob: jest.fn().mockResolvedValue({ createdCount: 1 }),
+    };
+
+    const moduleWithNotif: TestingModule = await Test.createTestingModule({
+      providers: [
+        AllotmentJobService,
+        { provide: PrismaService, useValue: prismaMock },
+        { provide: AllotmentService, useValue: allotmentServiceMock },
+        { provide: RegistrarResolver, useValue: resolverMock },
+        { provide: NotificationOrchestratorService, useValue: notifMock },
+      ],
+    }).compile();
+
+    const serviceWithNotif =
+      moduleWithNotif.get<AllotmentJobService>(AllotmentJobService);
+
+    prismaMock.ipo.findUnique.mockResolvedValue({
+      id: 'ipo-cached-notif',
+      allotmentResultAvailableAt: new Date(),
+    });
+    (prismaMock.allotmentCheckJobItem as any).findMany = jest
+      .fn()
+      .mockResolvedValue([
+        {
+          id: 'prior-item-1',
+          identifierHash: pan1Hash,
+          status: AllotmentResultStatus.ALLOTTED,
+          sharesApplied: 100,
+          sharesAllotted: 100,
+          categoryResults: null,
+          errorMessage: null,
+          checkedAt: new Date(),
+        },
+      ]);
+    prismaMock.allotmentCheckJob.create.mockResolvedValue({
+      id: 'job-all-cached',
+      status: AllotmentJobStatus.COMPLETED,
+      totalChecks: 1,
+      processedChecks: 1,
+      successfulChecks: 1,
+      failedChecks: 0,
+      items: [],
+    });
+
+    const job = await serviceWithNotif.createJob(
+      { ipoId: 'ipo-cached-notif', identifierValues: [pan1] },
+      'user-B',
+    );
+    expect(job.status).toBe(AllotmentJobStatus.COMPLETED);
+    expect(notifMock.processAllotmentJob).toHaveBeenCalledWith(
+      'job-all-cached',
+    );
+  });
+
+  it('20. recoverStaleJobs should finalize stranded QUEUED/RUNNING jobs and notify owner', async () => {
+    const notifMock = {
+      processAllotmentJob: jest.fn().mockResolvedValue({ createdCount: 1 }),
+    };
+
+    const moduleWithNotif: TestingModule = await Test.createTestingModule({
+      providers: [
+        AllotmentJobService,
+        { provide: PrismaService, useValue: prismaMock },
+        { provide: AllotmentService, useValue: allotmentServiceMock },
+        { provide: RegistrarResolver, useValue: resolverMock },
+        { provide: NotificationOrchestratorService, useValue: notifMock },
+      ],
+    }).compile();
+
+    const serviceWithNotif =
+      moduleWithNotif.get<AllotmentJobService>(AllotmentJobService);
+
+    (prismaMock.allotmentCheckJob as any).findMany = jest
+      .fn()
+      .mockResolvedValue([
+        {
+          id: 'stale-job-1',
+          userId: 'user-stale',
+          status: AllotmentJobStatus.RUNNING,
+          totalChecks: 2,
+          items: [
+            { id: 'item-1', status: AllotmentResultStatus.ALLOTTED },
+            { id: 'item-2', status: AllotmentResultStatus.UNKNOWN },
+          ],
+        },
+      ]);
+    (prismaMock.allotmentCheckJob as any).updateMany = jest
+      .fn()
+      .mockResolvedValue({ count: 1 });
+    (prismaMock.allotmentCheckJobItem as any).updateMany = jest
+      .fn()
+      .mockResolvedValue({ count: 1 });
+
+    const recovered = await serviceWithNotif.recoverStaleJobs();
+    expect(recovered).toBe(1);
+    expect(
+      (prismaMock.allotmentCheckJobItem as any).updateMany,
+    ).toHaveBeenCalledWith({
+      where: { id: { in: ['item-2'] } },
+      data: expect.objectContaining({
+        status: AllotmentResultStatus.TEMPORARY_ERROR,
+      }),
+    });
+    expect(
+      (prismaMock.allotmentCheckJob as any).updateMany,
+    ).toHaveBeenCalledWith({
+      where: {
+        id: 'stale-job-1',
+        status: {
+          in: [AllotmentJobStatus.QUEUED, AllotmentJobStatus.RUNNING],
+        },
+      },
+      data: expect.objectContaining({
+        status: AllotmentJobStatus.COMPLETED_WITH_ERRORS,
+        processedChecks: 2,
+        successfulChecks: 1,
+        failedChecks: 1,
+      }),
+    });
+    expect(notifMock.processAllotmentJob).toHaveBeenCalledWith('stale-job-1');
   });
 });

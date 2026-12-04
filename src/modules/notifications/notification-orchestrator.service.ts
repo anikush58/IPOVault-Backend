@@ -446,13 +446,18 @@ export class NotificationOrchestratorService {
         );
 
       if (!summaryInput) {
-        // Fallback: if automated check could not run due to CAPTCHA or unsupported registrar,
-        // emit one "IPO Allotment Out" prompt so the user knows to check manually.
+        // Fallback: if automated check could not complete cleanly due to CAPTCHA, unsupported registrar,
+        // or transient/upstream failure, emit one "IPO Allotment Out" prompt so the user knows to check.
         const hasManualFallbackFailure = job.items.some(
           (it) =>
             it.status === 'CAPTCHA_REQUIRED' ||
             it.status === 'REGISTRAR_UNSUPPORTED' ||
-            it.status === 'REGISTRAR_UNRESOLVED',
+            it.status === 'REGISTRAR_UNRESOLVED' ||
+            it.status === 'TEMPORARY_ERROR' ||
+            it.status === 'SOURCE_UNAVAILABLE' ||
+            it.status === 'SOURCE_RESPONSE_INVALID' ||
+            it.status === 'RATE_LIMITED' ||
+            it.status === 'UNKNOWN',
         );
         if (hasManualFallbackFailure) {
           const outFallback = this.generator.generateAllotmentOutNotification(
@@ -537,23 +542,52 @@ export class NotificationOrchestratorService {
         return result;
       }
 
-      // Query eligible users with relevant investments or applications for this IPO
-      const [investments, checkJobs, checkLogs] = await Promise.all([
-        this.prisma.ipoInvestment.findMany({
-          where: { ipoId },
-          select: { brokerAccount: { select: { userId: true } } },
-        }),
-        this.prisma.allotmentCheckJob.findMany({
-          where: { ipoId, userId: { not: null } },
-          select: { userId: true },
-          distinct: ['userId'],
-        }),
-        this.prisma.allotmentCheckLog.findMany({
-          where: { ipoId },
-          select: { identifierHash: true },
-          distinct: ['identifierHash'],
-        }),
-      ]);
+      // Query eligible users with relevant applications, investments, or check activity for this IPO
+      const prismaAny = this.prisma as unknown as {
+        userIpoApplication?: {
+          findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
+        };
+        ipoApplication?: {
+          findMany?: (args: unknown) => Promise<Array<{ userId?: string | null }>>;
+        };
+      };
+
+      const [investments, checkJobs, checkLogs, syncedApps, legacyApps] =
+        await Promise.all([
+          this.prisma.ipoInvestment.findMany({
+            where: { ipoId },
+            select: { brokerAccount: { select: { userId: true } } },
+          }),
+          this.prisma.allotmentCheckJob.findMany({
+            where: { ipoId, userId: { not: null } },
+            select: { userId: true },
+            distinct: ['userId'],
+          }),
+          this.prisma.allotmentCheckLog.findMany({
+            where: { ipoId },
+            select: { identifierHash: true },
+            distinct: ['identifierHash'],
+          }),
+          typeof prismaAny.userIpoApplication?.findMany === 'function'
+            ? prismaAny.userIpoApplication
+                .findMany({
+                  where: { ipoId, status: 'APPLIED' },
+                  select: { userId: true },
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+          typeof prismaAny.ipoApplication?.findMany === 'function'
+            ? prismaAny.ipoApplication
+                .findMany({
+                  where: {
+                    ipoId,
+                    status: { in: ['Applied', 'APPLIED', 'ACTIVE'] },
+                  },
+                  select: { userId: true },
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+        ]);
 
       let panLogUsers: { userId: string }[] = [];
       const hashes = checkLogs
@@ -569,6 +603,16 @@ export class NotificationOrchestratorService {
       }
 
       const eligibleUserIds = new Set<string>();
+      for (const app of syncedApps) {
+        if (app?.userId) {
+          eligibleUserIds.add(app.userId);
+        }
+      }
+      for (const app of legacyApps) {
+        if (app?.userId) {
+          eligibleUserIds.add(app.userId);
+        }
+      }
       for (const inv of investments) {
         if (inv.brokerAccount?.userId) {
           eligibleUserIds.add(inv.brokerAccount.userId);

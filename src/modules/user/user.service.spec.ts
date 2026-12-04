@@ -1260,5 +1260,48 @@ describe('UserService', () => {
       );
     });
   });
+
+  describe('User IPO Application Sync', () => {
+    it('syncApplications persists valid existing IPO IDs and skips non-existent IDs', async () => {
+      const validUuid = '11111111-1111-4111-8111-111111111111';
+      prismaMock.ipo = {
+        findMany: jest.fn().mockResolvedValue([{ id: validUuid }]),
+      };
+      prismaMock.userIpoApplication = {
+        upsert: jest.fn().mockResolvedValue({
+          ipoId: validUuid,
+          status: 'APPLIED',
+        }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+
+      const res = await service.syncApplications('user-sync-1', {
+        ipoIds: [validUuid, 'not-a-uuid'],
+      });
+
+      expect(res.syncedCount).toBe(1);
+      expect(res.skippedCount).toBe(1);
+      expect(prismaMock.userIpoApplication.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            userId_ipoId: {
+              userId: 'user-sync-1',
+              ipoId: validUuid,
+            },
+          },
+          create: expect.objectContaining({
+            userId: 'user-sync-1',
+            ipoId: validUuid,
+            status: 'APPLIED',
+          }),
+        }),
+      );
+
+      await service.deleteUserAccount('user-sync-1');
+      expect(prismaMock.userIpoApplication.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'user-sync-1' },
+      });
+    });
+  });
 });
 

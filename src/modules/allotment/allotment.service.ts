@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { IpoStatus, ParticipantRole, Prisma } from '@prisma/client';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -20,6 +20,7 @@ import {
 } from './allotment.types';
 import { hashIdentifier, maskIdentifier } from './allotment.utils';
 import { AllotmentRepository } from './allotment.repository';
+import { AutoAllotmentDispatcherService } from './auto-allotment-dispatcher.service';
 
 const DEFAULT_RESULT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for definitive allotment outcomes
 const DEFAULT_NOT_FOUND_CACHE_TTL_MS = 120_000; // 2 minutes once allotment declared
@@ -56,6 +57,9 @@ export class AllotmentService {
     private readonly purvaAdapter: PurvaRegistrarAdapter,
     private readonly bigshareAdapter: BigshareRegistrarAdapter,
     @Optional() private readonly redisService?: RedisService,
+    @Optional()
+    @Inject(forwardRef(() => AutoAllotmentDispatcherService))
+    private readonly autoAllotmentDispatcher?: AutoAllotmentDispatcherService,
   ) {
     this.registry.register(this.kfinAdapter);
     this.registry.register(this.mufgIntimeAdapter);
@@ -243,6 +247,9 @@ export class AllotmentService {
             if (updated?.count > 0) {
               this.logger.log(
                 `[Allotment] Confirmed allotment live via checkAllotment for IPO '${request.ipoId}'. Transitioned to ALLOTMENT_COMPLETED`,
+              );
+              this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
+                request.ipoId,
               );
             }
           }
@@ -519,7 +526,7 @@ export class AllotmentService {
             updatePayload.allotmentResultAvailableAt = now;
           }
 
-          await this.prisma.ipo.updateMany({
+          const transitioned = await this.prisma.ipo.updateMany({
             where: {
               id: ipo.id,
               status: {
@@ -547,6 +554,12 @@ export class AllotmentService {
           this.logger.log(
             `[Allotment Availability Probe] Live availability confirmed for IPO '${ipo.company.displayName}' (${ipo.id}). Transitioned to ALLOTMENT_COMPLETED`,
           );
+
+          if (transitioned?.count > 0) {
+            this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
+              ipo.id,
+            );
+          }
 
           return {
             available: true,

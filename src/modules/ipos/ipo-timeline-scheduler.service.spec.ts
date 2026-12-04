@@ -632,49 +632,57 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       await service.processTimelineTransitions(nowAt1006AM);
       expect(mockAdapter.resolveRegistrarIpoCode).toHaveBeenCalledTimes(2);
     });
-    it('10b. should trigger automated user allotment checks upon ALLOTMENT_OUT for eligible users (Wave 2 staggered)', async () => {
-      prismaMock.userSavedPan.findMany.mockResolvedValue([
-        { userId: 'user-alpha' },
-        { userId: 'user-beta' },
-      ]);
-      prismaMock.ipoInvestment.findMany.mockResolvedValue([]);
-      prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
+    it('10b. should perform ZERO automated allotment checks for any tier when NO IPO applications exist', async () => {
+      const prevLaunch = process.env.LAUNCH_PRO_ENABLED;
+      process.env.LAUNCH_PRO_ENABLED = 'true';
+      try {
+        prismaMock.userSavedPan.findMany.mockResolvedValue([
+          { userId: 'user-alpha' },
+          { userId: 'user-beta' },
+        ]);
+        prismaMock.ipoInvestment.findMany.mockResolvedValue([]);
+        prismaMock.userIpoApplication = {
+          findMany: jest.fn().mockResolvedValue([]),
+        };
+        prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
 
-      const count = await service.triggerAutomaticUserAllotmentChecks('ipo-test-auto');
-      expect(count).toBe(2);
-      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
-        { ipoId: 'ipo-test-auto', identifierType: AllotmentIdentifierType.PAN },
-        'user-alpha',
-        { priority: 10, delayMs: 30_000 },
-      );
-      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
-        { ipoId: 'ipo-test-auto', identifierType: AllotmentIdentifierType.PAN },
-        'user-beta',
-        { priority: 10, delayMs: 30_000 },
-      );
+        const count = await service.triggerAutomaticUserAllotmentChecks('ipo-test-auto');
+        expect(count).toBe(0);
+        expect(allotmentJobServiceMock.createJob).not.toHaveBeenCalled();
+      } finally {
+        if (prevLaunch === undefined) delete process.env.LAUNCH_PRO_ENABLED;
+        else process.env.LAUNCH_PRO_ENABLED = prevLaunch;
+      }
     });
 
-    it('10b-2. should dispatch Wave 1 immediate for IpoInvestment/Applied users and Wave 2 staggered batches for remaining saved PAN users', async () => {
+    it('10b-2. should dispatch Wave 1 immediate for applicants up to batchSize and Wave 2 staggered overflow batches, ignoring non-applicant saved PAN users', async () => {
       const prevBatch = process.env.ALLOTMENT_WAVE2_BATCH_SIZE;
       const prevInit = process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS;
       const prevWin = process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS;
+      const prevLaunch = process.env.LAUNCH_PRO_ENABLED;
       process.env.ALLOTMENT_WAVE2_BATCH_SIZE = '2';
       process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS = '30000';
       process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS = '90000';
+      process.env.LAUNCH_PRO_ENABLED = 'true';
 
       try {
         prismaMock.ipoInvestment.findMany.mockResolvedValue([
           { brokerAccount: { userId: 'wave1-investor' } },
         ]);
-        prismaMock.ipoApplication = {
-          findMany: jest.fn().mockResolvedValue([{ userId: 'wave1-applicant' }]),
+        prismaMock.userIpoApplication = {
+          findMany: jest.fn().mockResolvedValue([
+            { userId: 'wave1-applicant' },
+            { userId: 'wave2-applicant-1' },
+            { userId: 'wave2-applicant-2' },
+            { userId: 'wave2-applicant-3' },
+          ]),
         };
         prismaMock.userSavedPan.findMany.mockResolvedValue([
           { userId: 'wave1-investor' },
           { userId: 'wave1-applicant' },
-          { userId: 'wave2-u1' },
-          { userId: 'wave2-u2' },
-          { userId: 'wave2-u3' },
+          { userId: 'wave2-applicant-1' },
+          { userId: 'wave2-applicant-2' },
+          { userId: 'wave2-applicant-3' },
         ]);
         prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
 
@@ -693,20 +701,20 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
           { priority: 2, delayMs: 0 },
         );
 
-        // Wave 2 batch 1 (delayMs 30000), batch 2 (delayMs 90000)
+        // Wave 2 overflow batch 1 (delayMs 30000), batch 2 (delayMs 90000)
         expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
           { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
-          'wave2-u1',
+          'wave2-applicant-1',
           { priority: 10, delayMs: 30_000 },
         );
         expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
           { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
-          'wave2-u2',
+          'wave2-applicant-2',
           { priority: 10, delayMs: 30_000 },
         );
         expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
           { ipoId: 'ipo-wave-test', identifierType: AllotmentIdentifierType.PAN },
-          'wave2-u3',
+          'wave2-applicant-3',
           { priority: 10, delayMs: 90_000 },
         );
       } finally {
@@ -716,6 +724,8 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
         else process.env.ALLOTMENT_WAVE2_INITIAL_DELAY_MS = prevInit;
         if (prevWin === undefined) delete process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS;
         else process.env.ALLOTMENT_WAVE2_STAGGER_WINDOW_MS = prevWin;
+        if (prevLaunch === undefined) delete process.env.LAUNCH_PRO_ENABLED;
+        else process.env.LAUNCH_PRO_ENABLED = prevLaunch;
       }
     });
 
@@ -754,6 +764,9 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
     });
 
     it('10c. should NOT re-trigger automatic user allotment check if job already ran recently (idempotent)', async () => {
+      prismaMock.userIpoApplication = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'user-alpha' }]),
+      };
       prismaMock.userSavedPan.findMany.mockResolvedValue([{ userId: 'user-alpha' }]);
       prismaMock.ipoInvestment.findMany.mockResolvedValue([]);
       // Simulate an existing job created within 24h
@@ -764,28 +777,41 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       expect(allotmentJobServiceMock.createJob).not.toHaveBeenCalled();
     });
 
-    it('10d. should ONLY queue automatic allotment checks for active PRO users (excluding Free/Non-Pro users)', async () => {
-      prismaMock.userSavedPan.findMany.mockResolvedValue([
-        { userId: 'pro-user-1' },
-        { userId: 'free-user-1' },
-        { userId: 'revoked-pro-1' },
-      ]);
-      prismaMock.ipoInvestment.findMany.mockResolvedValue([
-        { brokerAccount: { userId: 'free-user-1' } },
-      ]);
-      prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
-      (prismaMock as any).userEntitlement = {
-        findMany: jest.fn().mockResolvedValue([{ userId: 'pro-user-1' }]),
-      };
+    it('10d. should ONLY queue automatic allotment checks for active PRO applicants when LAUNCH_PRO_ENABLED is unset', async () => {
+      const prevLaunch = process.env.LAUNCH_PRO_ENABLED;
+      delete process.env.LAUNCH_PRO_ENABLED;
+      try {
+        prismaMock.userIpoApplication = {
+          findMany: jest.fn().mockResolvedValue([
+            { userId: 'pro-user-1' },
+            { userId: 'free-user-1' },
+            { userId: 'revoked-pro-1' },
+          ]),
+        };
+        prismaMock.userSavedPan.findMany.mockResolvedValue([
+          { userId: 'pro-user-1' },
+          { userId: 'free-user-1' },
+          { userId: 'revoked-pro-1' },
+        ]);
+        prismaMock.ipoInvestment.findMany.mockResolvedValue([
+          { brokerAccount: { userId: 'free-user-1' } },
+        ]);
+        prismaMock.allotmentCheckJob.findFirst.mockResolvedValue(null);
+        (prismaMock as any).userEntitlement = {
+          findMany: jest.fn().mockResolvedValue([{ userId: 'pro-user-1' }]),
+        };
 
-      const count = await service.triggerAutomaticUserAllotmentChecks('ipo-pro-only');
-      expect(count).toBe(1);
-      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledTimes(1);
-      expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
-        { ipoId: 'ipo-pro-only', identifierType: AllotmentIdentifierType.PAN },
-        'pro-user-1',
-        { priority: 10, delayMs: 30_000 },
-      );
+        const count = await service.triggerAutomaticUserAllotmentChecks('ipo-pro-only');
+        expect(count).toBe(1);
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledTimes(1);
+        expect(allotmentJobServiceMock.createJob).toHaveBeenCalledWith(
+          { ipoId: 'ipo-pro-only', identifierType: AllotmentIdentifierType.PAN },
+          'pro-user-1',
+          { priority: 2, delayMs: 0 },
+        );
+      } finally {
+        if (prevLaunch !== undefined) process.env.LAUNCH_PRO_ENABLED = prevLaunch;
+      }
     });
   });
 

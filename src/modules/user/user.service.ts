@@ -12,6 +12,7 @@ import {
 } from '../allotment/allotment.utils';
 import { AllotmentIdentifierType } from '../allotment/allotment.types';
 import { SyncPansBodyDto } from './dto/sync-pans.dto';
+import { SyncApplicationsBodyDto } from './dto/sync-applications.dto';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 
@@ -150,6 +151,98 @@ export class UserService {
     return {
       success: true,
       deletedCount: result.count,
+    };
+  }
+
+  /**
+   * Synchronizes authenticated user's applied IPO IDs for scoped allotment notifications and auto-checks.
+   */
+  async syncApplications(userId: string, dto: SyncApplicationsBodyDto) {
+    if (!userId || !userId.trim()) {
+      throw new AppException(
+        ErrorCode.UNAUTHORIZED,
+        'Authenticated user ID is required',
+        401,
+      );
+    }
+
+    const cleanUserId = userId.trim();
+    const desiredByIpo = new Map<string, 'APPLIED' | 'WITHDRAWN'>();
+    for (const id of dto.ipoIds ?? []) {
+      if (id.trim()) {
+        desiredByIpo.set(id.trim(), 'APPLIED');
+      }
+    }
+    for (const app of dto.applications ?? []) {
+      if (app.ipoId.trim()) {
+        desiredByIpo.set(app.ipoId.trim(), app.status ?? 'APPLIED');
+      }
+    }
+
+    const uuidRegex =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const candidateIds = Array.from(desiredByIpo.keys()).filter((id) =>
+      uuidRegex.test(id),
+    );
+    const validIpos =
+      candidateIds.length > 0
+        ? await this.prisma.ipo.findMany({
+            where: { id: { in: candidateIds } },
+            select: { id: true },
+          })
+        : [];
+    const validIpoSet = new Set(validIpos.map((ipo) => ipo.id));
+
+    const results: Array<{ ipoId: string; status: string }> = [];
+    for (const [ipoId, status] of desiredByIpo.entries()) {
+      if (!validIpoSet.has(ipoId)) continue;
+
+      const record = await this.prisma.userIpoApplication.upsert({
+        where: {
+          userId_ipoId: {
+            userId: cleanUserId,
+            ipoId,
+          },
+        },
+        create: {
+          userId: cleanUserId,
+          ipoId,
+          status,
+        },
+        update: {
+          status,
+          updatedAt: new Date(),
+        },
+      });
+      results.push({ ipoId: record.ipoId, status: record.status });
+    }
+
+    return {
+      syncedCount: results.length,
+      skippedCount: desiredByIpo.size - results.length,
+      applications: results,
+    };
+  }
+
+  async removeApplication(userId: string, ipoId: string) {
+    if (!userId || !userId.trim()) {
+      throw new AppException(
+        ErrorCode.UNAUTHORIZED,
+        'Authenticated user ID is required',
+        401,
+      );
+    }
+
+    const deleted = await this.prisma.userIpoApplication.deleteMany({
+      where: {
+        userId: userId.trim(),
+        ipoId: ipoId.trim(),
+      },
+    });
+
+    return {
+      success: true,
+      deletedCount: deleted.count,
     };
   }
 
@@ -361,10 +454,15 @@ export class UserService {
    * and assigning unique uncorrelatable surrogate UUIDs.
    */
   private async executeUserTablesPurge(tx: any, cleanUserId: string): Promise<void> {
-    // 1. Delete saved PANs (encrypted PII)
+    // 1. Delete saved PANs (encrypted PII) and synced IPO application markers
     await tx.userSavedPan.deleteMany({
       where: { userId: cleanUserId },
     });
+    if (typeof tx.userIpoApplication?.deleteMany === 'function') {
+      await tx.userIpoApplication.deleteMany({
+        where: { userId: cleanUserId },
+      });
+    }
 
     // 2. Delete broker accounts (cascades to connections, tokens, holdings, trades, ipo investments)
     await tx.brokerAccount.deleteMany({

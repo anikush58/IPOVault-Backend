@@ -193,6 +193,7 @@ model Ipo {
   subscriptionObservations SubscriptionObservation[]
   brokerInstruments        BrokerInstrument[]
   investments              IpoInvestment[]
+  userApplications         UserIpoApplication[]
 
   @@index([companyId])
   @@index([status])
@@ -527,6 +528,27 @@ model UserSavedPan {
   @@index([userId])
   @@index([panHash])
   @@map("user_saved_pans")
+}
+
+enum UserApplicationStatus {
+  APPLIED
+  WITHDRAWN
+}
+
+model UserIpoApplication {
+  id        String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String                @map("user_id")
+  ipoId     String                @map("ipo_id") @db.Uuid
+  status    UserApplicationStatus @default(APPLIED)
+  createdAt DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ipo Ipo @relation(fields: [ipoId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, ipoId])
+  @@index([userId])
+  @@index([ipoId, status])
+  @@map("user_ipo_applications")
 }
 
 enum NotificationType {

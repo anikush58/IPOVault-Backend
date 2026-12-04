@@ -12,6 +12,7 @@ import { AllotmentQueueService } from './allotment-queue.service';
 import { AllotmentIntelligenceService } from './allotment-intelligence.service';
 import { AllotmentRepository } from './allotment.repository';
 import { AllotmentService } from './allotment.service';
+import { AutoAllotmentDispatcherService } from './auto-allotment-dispatcher.service';
 import { RegistrarResolver } from './registrar.resolver';
 
 import { KfinIdentityDiscoveryAdapter } from './discovery/kfin-identity-discovery.adapter';
@@ -44,6 +45,7 @@ import { AuthModule } from '../auth/auth.module';
     MufgIdentityDiscoveryAdapter,
     SourceIdentitySyncService,
     RegistrarIdentitySyncSchedulerService,
+    AutoAllotmentDispatcherService,
   ],
   exports: [
     AllotmentService,
@@ -58,6 +60,7 @@ import { AuthModule } from '../auth/auth.module';
     MufgIdentityDiscoveryAdapter,
     SourceIdentitySyncService,
     RegistrarIdentitySyncSchedulerService,
+    AutoAllotmentDispatcherService,
   ],
 })
 export class AllotmentModule {}

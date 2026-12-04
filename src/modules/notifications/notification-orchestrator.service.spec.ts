@@ -584,6 +584,71 @@ describe('NotificationOrchestratorService Unit Tests (Phase 29.3)', () => {
         }),
       );
     });
+    it('S6. processAllotmentJob falls back to IPO Allotment Out for transient/upstream failures when 0 PANs won', async () => {
+      mockPrismaService.allotmentCheckJob.findUnique.mockResolvedValue({
+        id: 'job-transient-fail',
+        userId: 'pro-user-2',
+        ipoId: mockIpo.id,
+        ipo: mockIpo,
+        items: [
+          {
+            id: 'item-src-err',
+            jobId: 'job-transient-fail',
+            status: AllotmentResultStatus.SOURCE_UNAVAILABLE,
+            maskedId: 'ABCDE****F',
+          },
+        ],
+      });
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-transient-fallback' });
+
+      const res = await service.processAllotmentJob('job-transient-fail');
+
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'pro-user-2',
+          title: 'IPO Allotment Out',
+          deduplicationKey: `ipo_allotment_out:${mockIpo.id}`,
+        }),
+      );
+    });
+
+    it('S7. processAllotmentOutEvent includes synced userIpoApplication Free applicants while excluding Pro users', async () => {
+      (mockPrismaService as any).ipoInvestment = { findMany: jest.fn().mockResolvedValue([]) };
+      (mockPrismaService as any).allotmentCheckLog = { findMany: jest.fn().mockResolvedValue([]) };
+      (mockPrismaService as any).userIpoApplication = {
+        findMany: jest.fn().mockResolvedValue([
+          { userId: 'free-applicant-1' },
+          { userId: 'pro-applicant-1' },
+        ]),
+      };
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        status: 'ALLOTMENT_COMPLETED',
+        allotmentResultAvailableAt: new Date(),
+      });
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      (mockPrismaService as any).userEntitlement = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'pro-applicant-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([
+        { userId: 'pro-applicant-1' },
+      ]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-free-app' });
+
+      const res = await service.processAllotmentOutEvent(mockIpo.id, {
+        excludeAutoCheckedProUsers: true,
+      });
+
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledTimes(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'free-applicant-1',
+          title: 'IPO Allotment Out',
+        }),
+      );
+    });
   });
 
   describe('T. Failure Isolation', () => {
