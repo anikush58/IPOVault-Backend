@@ -649,6 +649,69 @@ describe('NotificationOrchestratorService Unit Tests (Phase 29.3)', () => {
         }),
       );
     });
+
+    it('S8. processAllotmentOutEvent suppresses Allotment Out if user already has Allotment Out or Allotment Result notification for IPO', async () => {
+      (mockPrismaService as any).ipoInvestment = { findMany: jest.fn().mockResolvedValue([]) };
+      (mockPrismaService as any).allotmentCheckLog = { findMany: jest.fn().mockResolvedValue([]) };
+      (mockPrismaService as any).userIpoApplication = {
+        findMany: jest.fn().mockResolvedValue([
+          { userId: 'already-notified-user' },
+          { userId: 'fresh-free-user' },
+        ]),
+      };
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        status: 'ALLOTMENT_COMPLETED',
+        allotmentResultAvailableAt: new Date(),
+      });
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      (mockPrismaService as any).userEntitlement = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([]);
+      (mockPrismaService as any).notification = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'already-notified-user' }]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      };
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-fresh-free' });
+
+      const res = await service.processAllotmentOutEvent(mockIpo.id, {
+        excludeAutoCheckedProUsers: true,
+      });
+
+      expect(res.createdCount).toBe(1);
+      expect(res.suppressedCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledTimes(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'fresh-free-user' }),
+      );
+    });
+
+    it('S9. processAllotmentJob suppresses fallback Allotment Out if user already received allotment result notification for that IPO', async () => {
+      mockPrismaService.allotmentCheckJob.findUnique.mockResolvedValue({
+        id: 'job-fallback-after-result',
+        userId: 'pro-user-1',
+        ipoId: mockIpo.id,
+        ipo: mockIpo,
+        items: [
+          {
+            id: 'item-captcha-2',
+            jobId: 'job-fallback-after-result',
+            status: AllotmentResultStatus.CAPTCHA_REQUIRED,
+            maskedId: 'ABCDE****F',
+          },
+        ],
+      });
+      (mockPrismaService as any).notification = {
+        findFirst: jest.fn().mockResolvedValue({ id: 'existing-result-notif' }),
+      };
+
+      const res = await service.processAllotmentJob('job-fallback-after-result');
+
+      expect(res.createdCount).toBe(0);
+      expect(res.suppressedCount).toBe(1);
+      expect(mockRepository.createNotification).not.toHaveBeenCalled();
+    });
   });
 
   describe('T. Failure Isolation', () => {

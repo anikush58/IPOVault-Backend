@@ -7,6 +7,10 @@ import {
   NotificationEventGenerator,
 } from './notification-event.generator';
 import { NotificationRepository } from './notification.repository';
+import {
+  buildAllotmentResultDeduplicationKey,
+  buildIpoAllotmentOutDeduplicationKey,
+} from './notification.types';
 
 export interface OrchestrationResult {
   evaluatedCount: number;
@@ -17,6 +21,10 @@ export interface OrchestrationResult {
 @Injectable()
 export class NotificationOrchestratorService {
   private readonly logger = new Logger(NotificationOrchestratorService.name);
+  private readonly inFlightAllotmentOutByIpo = new Map<
+    string,
+    Promise<OrchestrationResult>
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -460,6 +468,25 @@ export class NotificationOrchestratorService {
             it.status === 'UNKNOWN',
         );
         if (hasManualFallbackFailure) {
+          const outDedupeKey = buildIpoAllotmentOutDeduplicationKey(ipoRecord.id);
+          const resultDedupeKey = buildAllotmentResultDeduplicationKey(ipoRecord.id);
+          const alreadyNotified =
+            typeof (this.prisma.notification as { findFirst?: unknown })?.findFirst ===
+            'function'
+              ? await this.prisma.notification.findFirst({
+                  where: {
+                    userId,
+                    deduplicationKey: { in: [outDedupeKey, resultDedupeKey] },
+                  },
+                  select: { id: true },
+                })
+              : null;
+
+          if (alreadyNotified) {
+            totalResult.suppressedCount = 1;
+            return totalResult;
+          }
+
           const outFallback = this.generator.generateAllotmentOutNotification(
             userId,
             ipoContext,
@@ -517,6 +544,27 @@ export class NotificationOrchestratorService {
     options?: { excludeAutoCheckedProUsers?: boolean },
   ): Promise<OrchestrationResult> {
     const excludeAutoCheckedPro = options?.excludeAutoCheckedProUsers ?? true;
+    const inflightKey = `${ipoId}:${excludeAutoCheckedPro ? 'pro_excl' : 'all'}`;
+    const existingFlight = this.inFlightAllotmentOutByIpo.get(inflightKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const promise = this.runProcessAllotmentOutEvent(
+      ipoId,
+      excludeAutoCheckedPro,
+    ).finally(() => {
+      this.inFlightAllotmentOutByIpo.delete(inflightKey);
+    });
+
+    this.inFlightAllotmentOutByIpo.set(inflightKey, promise);
+    return promise;
+  }
+
+  private async runProcessAllotmentOutEvent(
+    ipoId: string,
+    excludeAutoCheckedPro: boolean,
+  ): Promise<OrchestrationResult> {
     const result: OrchestrationResult = {
       evaluatedCount: 0,
       createdCount: 0,
@@ -679,6 +727,31 @@ export class NotificationOrchestratorService {
           this.logger.debug(
             `processAllotmentOutEvent: Skipped Pro exclusion lookup (${(entitlementErr as Error)?.message || entitlementErr})`,
           );
+        }
+      }
+
+      if (eligibleUserIds.size === 0) {
+        return result;
+      }
+
+      // Suppress duplicate "IPO Allotment Out" if user already received either an
+      // Allotment Out alert or an Allotment Result alert for this IPO.
+      if (typeof (this.prisma.notification as { findMany?: unknown })?.findMany === 'function') {
+        const outKey = buildIpoAllotmentOutDeduplicationKey(ipo.id);
+        const resKey = buildAllotmentResultDeduplicationKey(ipo.id);
+        const existingUserNotifs = await this.prisma.notification.findMany({
+          where: {
+            userId: { in: Array.from(eligibleUserIds) },
+            deduplicationKey: { in: [outKey, resKey] },
+          },
+          select: { userId: true },
+        });
+        for (const n of existingUserNotifs || []) {
+          if (n?.userId && eligibleUserIds.has(n.userId)) {
+            eligibleUserIds.delete(n.userId);
+            result.evaluatedCount++;
+            result.suppressedCount++;
+          }
         }
       }
 
