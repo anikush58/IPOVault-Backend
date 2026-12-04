@@ -185,4 +185,125 @@ If you did not request this deletion, you can safely ignore this email. Your acc
 
     return { id: response?.data?.id };
   }
+
+  /**
+   * Dispatches a 6-digit password reset verification OTP via Resend.
+   * Never logs raw OTP codes; recipient email addresses are masked in logs.
+   */
+  async sendPasswordResetOtp(
+    recipientEmail: string,
+    otpCode: string,
+    expiresInMinutes = 10,
+  ): Promise<SendEmailResult> {
+    if (!recipientEmail || !recipientEmail.includes('@')) {
+      throw new AppException(
+        ErrorCode.VALIDATION_ERROR,
+        'A valid recipient email address is required',
+        400,
+      );
+    }
+
+    const cleanEmail = recipientEmail.trim().toLowerCase();
+    const maskedEmail = maskEmailForDisplay(cleanEmail);
+
+    if (!this.resend) {
+      if (this.nodeEnv === 'production') {
+        throw new AppException(
+          ErrorCode.INTERNAL_ERROR,
+          'Email provider is not configured in production environment',
+          500,
+        );
+      }
+      this.logger.warn(
+        `RESEND_API_KEY not configured; skipping password reset OTP email to ${maskedEmail} in ${this.nodeEnv} mode`,
+      );
+      return { skipped: true };
+    }
+
+    const spacedDigits = otpCode.split('').join(' ');
+    const subject = `${otpCode} is your IPOVault verification code`;
+    const text = `Hello,
+
+Use this 6-digit verification code in the IPOVault app to reset your password (valid for ${expiresInMinutes} minutes):
+
+${otpCode}
+
+If you didn't request a password reset, you can safely ignore this email. Your account remains secure.
+
+— The IPOVault Security Team
+`;
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #0f172a; padding: 24px; margin: 0;">
+  <div style="max-width: 520px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);">
+    <div style="display: inline-block; background-color: #f1f5f9; border-radius: 9999px; padding: 6px 14px; margin-bottom: 18px;">
+      <span style="color: #0f172a; font-size: 13px; font-weight: 700; letter-spacing: 0.4px;">IPOVAULT SECURITY</span>
+    </div>
+    <h1 style="color: #0f172a; font-size: 22px; font-weight: 700; margin: 0 0 12px;">Password Reset Code</h1>
+    <p style="color: #475569; font-size: 14.5px; line-height: 1.6; margin: 0 0 24px;">
+      Enter the 6-digit verification code below inside IPOVault to reset the password for <strong style="color: #0f172a;">${escapeHtml(maskedEmail)}</strong>.
+    </p>
+    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 16px; text-align: center; margin-bottom: 24px;">
+      <div style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0f172a;">
+        ${escapeHtml(spacedDigits)}
+      </div>
+      <div style="color: #64748b; font-size: 12px; margin-top: 10px;">
+        Expires in ${expiresInMinutes} minutes
+      </div>
+    </div>
+    <p style="color: #64748b; font-size: 12.5px; line-height: 1.6; margin: 0;">
+      Never share this code with anyone. If you did not request a password reset, you can safely ignore this email.
+    </p>
+  </div>
+</body>
+</html>`;
+
+    let response: {
+      data?: { id?: string } | null;
+      error?: { name?: string; message?: string } | null;
+    };
+    try {
+      response = await this.resend.emails.send({
+        from: this.emailFrom,
+        to: cleanEmail,
+        subject,
+        text,
+        html,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unknown network error';
+      this.logger.error(
+        `Resend network error dispatching password reset OTP to ${maskedEmail}: ${msg}`,
+      );
+      throw new AppException(
+        ErrorCode.INTERNAL_ERROR,
+        'Failed to dispatch verification email due to a provider network error. Please try again later.',
+        500,
+      );
+    }
+
+    if (response?.error) {
+      this.logger.error(
+        `Resend rejected password reset OTP to ${maskedEmail}: ${response.error.name} - ${response.error.message}`,
+      );
+      throw new AppException(
+        ErrorCode.INTERNAL_ERROR,
+        'Failed to dispatch verification email. Please try again later.',
+        500,
+      );
+    }
+
+    this.logger.log(
+      `Password reset OTP dispatched successfully to ${maskedEmail}, messageId: ${response?.data?.id || 'unknown'}`,
+    );
+
+    return { id: response?.data?.id };
+  }
 }

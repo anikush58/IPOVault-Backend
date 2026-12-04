@@ -460,5 +460,83 @@ export class FirebaseAuthService implements OnModuleInit {
 
     return false;
   }
+
+  /**
+   * Updates a Firebase user's password via Firebase Admin SDK.
+   */
+  async updateUserPassword(uid: string, newPassword: string): Promise<void> {
+    if (!uid || !uid.trim()) {
+      throw new AppException(
+        ErrorCode.VALIDATION_ERROR,
+        'User identifier is required to update password',
+        400,
+      );
+    }
+    if (!newPassword || newPassword.length < 6) {
+      throw new AppException(
+        ErrorCode.VALIDATION_ERROR,
+        'Password must be at least 6 characters long',
+        400,
+      );
+    }
+
+    const cleanUid = uid.trim();
+
+    if (this.firebaseApp) {
+      try {
+        const { getAuth } = await import('firebase-admin/auth');
+        await getAuth(this.firebaseApp).updateUser(cleanUid, {
+          password: newPassword,
+        });
+        this.logger.log(
+          `Updated password in Firebase Auth for uid: ${cleanUid}`,
+        );
+        return;
+      } catch (err: unknown) {
+        const errRecord =
+          typeof err === 'object' && err !== null
+            ? (err as { code?: unknown; message?: unknown })
+            : {};
+        const code = String(errRecord.code ?? '');
+        if (code === 'auth/user-not-found') {
+          throw new AppException(
+            ErrorCode.NOT_FOUND,
+            'User account could not be found',
+            404,
+          );
+        }
+        if (code === 'auth/weak-password' || code === 'auth/invalid-password') {
+          throw new AppException(
+            ErrorCode.VALIDATION_ERROR,
+            'Password must be at least 6 characters long.',
+            400,
+          );
+        }
+        const errMessage =
+          err instanceof Error ? err.message : String(errRecord.message ?? err);
+        this.logger.error(
+          `Failed to update Firebase password for uid ${cleanUid}: ${errMessage}`,
+        );
+        throw new AppException(
+          ErrorCode.INTERNAL_ERROR,
+          'Unable to update password right now. Please try again later.',
+          500,
+        );
+      }
+    }
+
+    if (this.isTestMode) {
+      this.logger.log(
+        `[test mode] Simulated password update for uid: ${cleanUid}`,
+      );
+      return;
+    }
+
+    throw new AppException(
+      ErrorCode.INTERNAL_ERROR,
+      'Firebase Admin authentication service is not configured on server',
+      500,
+    );
+  }
 }
 
