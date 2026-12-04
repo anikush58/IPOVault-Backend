@@ -172,6 +172,84 @@ export class NotificationEventGenerator {
   }
 
   /**
+   * Generates a "Lists Today" reminder on the IPO's listing day.
+   */
+  generateListingTodayNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    listingDateIso: string,
+  ): CreateNotificationInput {
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    return {
+      userId,
+      type: NotificationType.IPO_LISTING_SOON,
+      title: `${ipo.companyName} Lists Today`,
+      message: `${ipo.companyName}${symbolText} lists today on exchanges.`,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol ?? null,
+        eventKind: 'IPO_LISTING_TODAY',
+        eventDate: listingDateIso,
+      },
+      deduplicationKey: `ipo_listing_today:${ipo.id}:${listingDateIso}`,
+    };
+  }
+
+  /**
+   * Generates a notification once an IPO's actual listing price is available,
+   * including the listing gain/discount percentage vs issue price when known.
+   */
+  generateListedPriceNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    listingPrice: number,
+    listingGainPct?: number | null,
+  ): CreateNotificationInput {
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    const formattedPrice = Number(listingPrice.toFixed(2)).toString();
+
+    let message = `${ipo.companyName}${symbolText} listed at ₹${formattedPrice}.`;
+    let normalizedPct: number | null = null;
+    if (
+      listingGainPct !== undefined &&
+      listingGainPct !== null &&
+      Number.isFinite(listingGainPct)
+    ) {
+      normalizedPct = Number(listingGainPct.toFixed(2));
+      const sign = normalizedPct > 0 ? '+' : '';
+      const pctStr = `${sign}${normalizedPct}%`;
+      const outcomeLabel =
+        normalizedPct > 0
+          ? 'listing gain'
+          : normalizedPct < 0
+          ? 'listing discount'
+          : 'flat vs issue price';
+      message = `${ipo.companyName}${symbolText} listed at ₹${formattedPrice} (${pctStr}, ${outcomeLabel}).`;
+    }
+
+    return {
+      userId,
+      type: NotificationType.IPO_LISTING_SOON,
+      title: `${ipo.companyName} Listed at ₹${formattedPrice}`,
+      message,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol ?? null,
+        eventKind: 'IPO_LISTED_PRICE',
+        listingPrice: Number(listingPrice.toFixed(2)),
+        listingGainPct: normalizedPct,
+      },
+      deduplicationKey: `ipo_listed_price:${ipo.id}`,
+    };
+  }
+
+  /**
    * Deterministic evaluation if eventDate is within LISTING_SOON_WINDOW_DAYS (3 days).
    */
   public isWithinListingSoonWindow(

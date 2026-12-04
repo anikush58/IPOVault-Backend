@@ -868,6 +868,9 @@ export class NotificationOrchestratorService {
         include: { company: true },
       });
       if (!ipo) return result;
+      if ((ipo as { publicationStatus?: string }).publicationStatus && ipo.publicationStatus !== 'PUBLISHED') {
+        return result;
+      }
 
       const targetUsers = await this.resolveTargetUserIds();
       if (targetUsers.length === 0) return result;
@@ -893,6 +896,128 @@ export class NotificationOrchestratorService {
     } catch (err: unknown) {
       this.logger.error(
         `Closing Today notification orchestration failure (${ipoId}): ${(err as Error).message}`,
+        (err as Error).stack,
+      );
+    }
+
+    return result;
+  }
+
+  /**
+   * Notifies active users on the IPO's listing day ("Lists Today").
+   */
+  async processIpoListingTodayEvent(
+    ipoId: string,
+    listingDateIso: string,
+  ): Promise<OrchestrationResult> {
+    const result: OrchestrationResult = {
+      evaluatedCount: 0,
+      createdCount: 0,
+      suppressedCount: 0,
+    };
+
+    try {
+      const ipo = await this.prisma.ipo.findUnique({
+        where: { id: ipoId },
+        include: { company: true },
+      });
+      if (!ipo) return result;
+      if (
+        (ipo as { publicationStatus?: string }).publicationStatus &&
+        ipo.publicationStatus !== 'PUBLISHED'
+      ) {
+        return result;
+      }
+
+      const targetUsers = await this.resolveTargetUserIds();
+      if (targetUsers.length === 0) return result;
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipo.id,
+        companyName:
+          ipo.company?.displayName || ipo.company?.legalName || ipo.symbol || 'IPO',
+        symbol: ipo.symbol,
+        status: ipo.status,
+      };
+
+      for (const userId of targetUsers) {
+        result.evaluatedCount++;
+        const input = this.generator.generateListingTodayNotification(
+          userId,
+          ipoContext,
+          listingDateIso,
+        );
+        const created = await this.repository.createNotification(input);
+        if (created) result.createdCount++;
+        else result.suppressedCount++;
+      }
+    } catch (err: unknown) {
+      this.logger.error(
+        `Listing Today notification orchestration failure (${ipoId}): ${(err as Error).message}`,
+        (err as Error).stack,
+      );
+    }
+
+    return result;
+  }
+
+  /**
+   * Notifies active users once listing price data is available with price and listing % gain/discount.
+   */
+  async processIpoListedPriceEvent(
+    ipoId: string,
+    listingPrice: number,
+    listingGainPct?: number | null,
+  ): Promise<OrchestrationResult> {
+    const result: OrchestrationResult = {
+      evaluatedCount: 0,
+      createdCount: 0,
+      suppressedCount: 0,
+    };
+
+    if (!Number.isFinite(listingPrice) || listingPrice <= 0) {
+      return result;
+    }
+
+    try {
+      const ipo = await this.prisma.ipo.findUnique({
+        where: { id: ipoId },
+        include: { company: true },
+      });
+      if (!ipo) return result;
+      if (
+        (ipo as { publicationStatus?: string }).publicationStatus &&
+        ipo.publicationStatus !== 'PUBLISHED'
+      ) {
+        return result;
+      }
+
+      const targetUsers = await this.resolveTargetUserIds();
+      if (targetUsers.length === 0) return result;
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipo.id,
+        companyName:
+          ipo.company?.displayName || ipo.company?.legalName || ipo.symbol || 'IPO',
+        symbol: ipo.symbol,
+        status: ipo.status,
+      };
+
+      for (const userId of targetUsers) {
+        result.evaluatedCount++;
+        const input = this.generator.generateListedPriceNotification(
+          userId,
+          ipoContext,
+          listingPrice,
+          listingGainPct ?? null,
+        );
+        const created = await this.repository.createNotification(input);
+        if (created) result.createdCount++;
+        else result.suppressedCount++;
+      }
+    } catch (err: unknown) {
+      this.logger.error(
+        `Listed Price notification orchestration failure (${ipoId}): ${(err as Error).message}`,
         (err as Error).stack,
       );
     }

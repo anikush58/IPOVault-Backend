@@ -175,6 +175,11 @@ export class IpoTimelineSchedulerService
   private readonly lastAllotmentPollingAt = new Map<string, number>();
   private readonly lastListingPriceCheckAt = new Map<string, number>();
   private readonly lastAllotmentCheckReason = new Map<string, string>();
+  private readonly dispatchedNewIpoNotifs = new Set<string>();
+  private readonly dispatchedOpenNotifs = new Map<string, string>();
+  private readonly dispatchedClosingTodayNotifs = new Map<string, string>();
+  private readonly dispatchedListingTodayNotifs = new Map<string, string>();
+  private readonly dispatchedListedPriceNotifs = new Set<string>();
   private readonly backfillRetryState = new Map<
     string,
     AllotmentBackfillRetryEntry
@@ -403,12 +408,14 @@ export class IpoTimelineSchedulerService
       if (
         currentStatus === IpoStatus.UPCOMING &&
         openDateStr &&
-        openDateStr > todayStr
+        openDateStr > todayStr &&
+        !this.dispatchedNewIpoNotifs.has(ipo.id)
       ) {
         const createdAtMs = (ipo as { createdAt?: Date | string }).createdAt
           ? new Date((ipo as { createdAt: Date | string }).createdAt).getTime()
           : 0;
         if (createdAtMs > 0 && now.getTime() - createdAtMs <= 24 * 60 * 60 * 1000) {
+          this.dispatchedNewIpoNotifs.add(ipo.id);
           this.notificationOrchestrator
             ?.processIpoNewAnnouncementEvent?.(ipo.id, openDateStr)
             ?.catch(() => {});
@@ -417,6 +424,7 @@ export class IpoTimelineSchedulerService
 
       // =========================================================================
       // 1. UPCOMING -> OPEN / LIVE_NOW (at opening date 12:00 AM / 00:00:00 IST)
+      // Notification triggers during daytime hours (>= 09:00 AM IST on openDate)
       // =========================================================================
       if (currentStatus === IpoStatus.UPCOMING && openDateStr) {
         const openThreshold = createISTDateTime(openDateStr, 0, 0, 0);
@@ -435,15 +443,26 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) UPCOMING -> OPEN (LIVE_NOW)`,
             );
-            this.notificationOrchestrator
-              ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['OPEN'] })
-              ?.catch(() => {});
           }
         }
       }
 
+      if (
+        currentStatus === IpoStatus.OPEN &&
+        openDateStr &&
+        openDateStr === todayStr &&
+        this.dispatchedOpenNotifs.get(ipo.id) !== openDateStr &&
+        now >= createISTDateTime(openDateStr, 9, 0, 0)
+      ) {
+        this.dispatchedOpenNotifs.set(ipo.id, openDateStr);
+        this.notificationOrchestrator
+          ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['OPEN'] })
+          ?.catch(() => {});
+      }
+
       // =========================================================================
       // 2. OPEN / UPCOMING -> CLOSING_TODAY (from 00:00:00 to 17:00:00 IST on closing date)
+      // Notification triggers during daytime hours (>= 09:00 AM IST on closeDate)
       // =========================================================================
       if (
         (currentStatus === IpoStatus.OPEN || currentStatus === IpoStatus.UPCOMING) &&
@@ -466,11 +485,22 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) -> CLOSING_TODAY`,
             );
-            this.notificationOrchestrator
-              ?.processIpoClosingTodayEvent?.(ipo.id, closeDateStr)
-              ?.catch(() => {});
           }
         }
+      }
+
+      if (
+        currentStatus === IpoStatus.CLOSING_TODAY &&
+        closeDateStr &&
+        closeDateStr === todayStr &&
+        this.dispatchedClosingTodayNotifs.get(ipo.id) !== closeDateStr &&
+        now >= createISTDateTime(closeDateStr, 9, 0, 0) &&
+        now < createISTDateTime(closeDateStr, 17, 0, 0)
+      ) {
+        this.dispatchedClosingTodayNotifs.set(ipo.id, closeDateStr);
+        this.notificationOrchestrator
+          ?.processIpoClosingTodayEvent?.(ipo.id, closeDateStr)
+          ?.catch(() => {});
       }
 
       // =========================================================================
@@ -665,17 +695,21 @@ export class IpoTimelineSchedulerService
 
       // =========================================================================
       // 6. ALLOTMENT_COMPLETED / LISTING_PENDING -> LISTED (at listing date 10:00 AM IST)
-      // Also notify "Listing Soon" 1 day before / on listing day while awaiting listing
+      // Notify "IPO Listing Today" on listing date during daytime hours (>= 09:00 AM IST)
       // =========================================================================
       if (
         (currentStatus === IpoStatus.ALLOTMENT_COMPLETED ||
-          currentStatus === IpoStatus.LISTING_PENDING) &&
+          currentStatus === IpoStatus.LISTING_PENDING ||
+          currentStatus === IpoStatus.LISTED) &&
         listingDateStr &&
-        listingDateStr >= todayStr &&
-        listingDateStr <= addDaysToDateStr(todayStr, 1)
+        listingDateStr === todayStr &&
+        !(ipo.listingPrice != null && Number(ipo.listingPrice) > 0) &&
+        this.dispatchedListingTodayNotifs.get(ipo.id) !== listingDateStr &&
+        now >= createISTDateTime(listingDateStr, 9, 0, 0)
       ) {
+        this.dispatchedListingTodayNotifs.set(ipo.id, listingDateStr);
         this.notificationOrchestrator
-          ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['LISTING'] })
+          ?.processIpoListingTodayEvent?.(ipo.id, listingDateStr)
           ?.catch(() => {});
       }
 
@@ -708,13 +742,38 @@ export class IpoTimelineSchedulerService
       }
 
       // =========================================================================
-      // 7. Listing Price Detection & Persistence (when LISTED and listingPrice is null)
+      // 7. Listing Price Detection, Persistence & Listed Price Notification
       // =========================================================================
       if (currentStatus === IpoStatus.LISTED && ipo.listingPrice == null) {
         const persisted = await this.checkAndPersistListingPrice(ipo, now);
         if (persisted) {
           summary.listingPriceCount++;
         }
+      } else if (
+        currentStatus === IpoStatus.LISTED &&
+        ipo.listingPrice != null &&
+        Number(ipo.listingPrice) > 0 &&
+        listingDateStr &&
+        listingDateStr >= addDaysToDateStr(todayStr, -2) &&
+        listingDateStr <= todayStr &&
+        !this.dispatchedListedPriceNotifs.has(ipo.id)
+      ) {
+        const lp = Number(ipo.listingPrice);
+        const issuePrice = ipo.priceBandHigh
+          ? Number(ipo.priceBandHigh)
+          : ipo.priceBandLow
+          ? Number(ipo.priceBandLow)
+          : null;
+        const computedGainPct =
+          ipo.listingGainPct != null
+            ? Number(ipo.listingGainPct)
+            : issuePrice && issuePrice > 0
+            ? Number((((lp - issuePrice) / issuePrice) * 100).toFixed(2))
+            : null;
+        this.dispatchedListedPriceNotifs.add(ipo.id);
+        this.notificationOrchestrator
+          ?.processIpoListedPriceEvent?.(ipo.id, lp, computedGainPct)
+          ?.catch(() => {});
       }
 
       // =========================================================================
@@ -948,6 +1007,14 @@ export class IpoTimelineSchedulerService
         this.logger.log(
           `[Timeline] Persisted listing price ₹${detectedListingPrice} for IPO '${ipo.company.displayName}' (${ipo.id})`,
         );
+        this.dispatchedListedPriceNotifs.add(ipo.id);
+        this.notificationOrchestrator
+          ?.processIpoListedPriceEvent?.(
+            ipo.id,
+            detectedListingPrice,
+            listingGainPct !== null ? Number(listingGainPct) : null,
+          )
+          ?.catch(() => {});
         return true;
       }
 
@@ -1145,14 +1212,28 @@ export class IpoTimelineSchedulerService
       ...this.lastAllotmentPollingAt.keys(),
       ...this.lastListingPriceCheckAt.keys(),
       ...this.lastAllotmentCheckReason.keys(),
+      ...this.dispatchedNewIpoNotifs.values(),
+      ...this.dispatchedOpenNotifs.keys(),
+      ...this.dispatchedClosingTodayNotifs.keys(),
+      ...this.dispatchedListingTodayNotifs.keys(),
+      ...this.dispatchedListedPriceNotifs.values(),
     ]);
+
+    const clearIdFromMaps = (id: string) => {
+      this.lastAllotmentPollingAt.delete(id);
+      this.lastListingPriceCheckAt.delete(id);
+      this.lastAllotmentCheckReason.delete(id);
+      this.dispatchedNewIpoNotifs.delete(id);
+      this.dispatchedOpenNotifs.delete(id);
+      this.dispatchedClosingTodayNotifs.delete(id);
+      this.dispatchedListingTodayNotifs.delete(id);
+      this.dispatchedListedPriceNotifs.delete(id);
+    };
 
     for (const id of trackedIds) {
       const ipo = ipoMap.get(id);
       if (!ipo) {
-        this.lastAllotmentPollingAt.delete(id);
-        this.lastListingPriceCheckAt.delete(id);
-        this.lastAllotmentCheckReason.delete(id);
+        clearIdFromMaps(id);
         continue;
       }
 
@@ -1160,9 +1241,7 @@ export class IpoTimelineSchedulerService
         ipo.status === IpoStatus.WITHDRAWN ||
         ipo.status === IpoStatus.CANCELLED
       ) {
-        this.lastAllotmentPollingAt.delete(id);
-        this.lastListingPriceCheckAt.delete(id);
-        this.lastAllotmentCheckReason.delete(id);
+        clearIdFromMaps(id);
         continue;
       }
 
@@ -1172,9 +1251,7 @@ export class IpoTimelineSchedulerService
       if (listingEvent?.eventDate) {
         const listingAgeMs = nowMs - new Date(listingEvent.eventDate).getTime();
         if (listingAgeMs > maxAgeMs) {
-          this.lastAllotmentPollingAt.delete(id);
-          this.lastListingPriceCheckAt.delete(id);
-          this.lastAllotmentCheckReason.delete(id);
+          clearIdFromMaps(id);
         }
       }
     }

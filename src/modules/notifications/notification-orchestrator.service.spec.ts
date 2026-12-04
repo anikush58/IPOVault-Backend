@@ -712,6 +712,53 @@ describe('NotificationOrchestratorService Unit Tests (Phase 29.3)', () => {
       expect(res.suppressedCount).toBe(1);
       expect(mockRepository.createNotification).not.toHaveBeenCalled();
     });
+
+    it('S10. processIpoListingTodayEvent notifies active users with IPO Listing Today payload', async () => {
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        publicationStatus: 'PUBLISHED',
+      });
+      (mockPrismaService as any).userPushToken = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'push-user-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([]);
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-list-today' });
+
+      const res = await service.processIpoListingTodayEvent(mockIpo.id, '2026-12-15');
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'push-user-1',
+          title: `${mockIpo.company.displayName} Lists Today`,
+          deduplicationKey: `ipo_listing_today:${mockIpo.id}:2026-12-15`,
+        }),
+      );
+    });
+
+    it('S11. processIpoListedPriceEvent notifies active users with listing price and % gain', async () => {
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        publicationStatus: 'PUBLISHED',
+      });
+      (mockPrismaService as any).userPushToken = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'push-user-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([]);
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-listed-price' });
+
+      const res = await service.processIpoListedPriceEvent(mockIpo.id, 625, 25);
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'push-user-1',
+          title: `${mockIpo.company.displayName} Listed at ₹625`,
+          message: expect.stringContaining('+25%'),
+          deduplicationKey: `ipo_listed_price:${mockIpo.id}`,
+        }),
+      );
+    });
   });
 
   describe('T. Failure Isolation', () => {

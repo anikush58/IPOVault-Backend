@@ -271,4 +271,30 @@ describe('NotificationEventGenerator', () => {
       }
     });
   });
+
+  describe('I. Listing Today & Listed Price Notifications', () => {
+    it('generates Listing Today notification with listing date deduplication', () => {
+      const res = generator.generateListingTodayNotification('user-1', mockIpo, '2026-12-10');
+      expect(res.type).toBe(NotificationType.IPO_LISTING_SOON);
+      expect(res.title).toBe('Acme Technologies Ltd Lists Today');
+      expect(res.message).toContain('lists today');
+      expect(res.deduplicationKey).toBe(`ipo_listing_today:${mockIpo.id}:2026-12-10`);
+      expect(res.metadata?.eventKind).toBe('IPO_LISTING_TODAY');
+    });
+
+    it('generates Listed Price notification with positive and negative % gain formatting', () => {
+      const gain = generator.generateListedPriceNotification('user-1', mockIpo, 625, 25);
+      expect(gain.type).toBe(NotificationType.IPO_LISTING_SOON);
+      expect(gain.title).toBe('Acme Technologies Ltd Listed at ₹625');
+      expect(gain.message).toContain('listed at ₹625 (+25%, listing gain)');
+      expect(gain.deduplicationKey).toBe(`ipo_listed_price:${mockIpo.id}`);
+
+      const discount = generator.generateListedPriceNotification('user-1', mockIpo, 450.5, -9.9);
+      expect(discount.title).toBe('Acme Technologies Ltd Listed at ₹450.5');
+      expect(discount.message).toContain('listed at ₹450.5 (-9.9%, listing discount)');
+
+      const noPct = generator.generateListedPriceNotification('user-1', mockIpo, 510, null);
+      expect(noPct.message).toBe('Acme Technologies Ltd (ACME) listed at ₹510.');
+    });
+  });
 });

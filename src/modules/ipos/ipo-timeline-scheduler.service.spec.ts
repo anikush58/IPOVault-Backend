@@ -32,6 +32,11 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
   };
   let notificationOrchestratorMock: {
     processAllotmentOutEvent: jest.Mock;
+    processIpoNewAnnouncementEvent: jest.Mock;
+    processLifecycleEvents: jest.Mock;
+    processIpoClosingTodayEvent: jest.Mock;
+    processIpoListingTodayEvent: jest.Mock;
+    processIpoListedPriceEvent: jest.Mock;
   };
   let ipoGuruServiceMock: {
     fetchIpos: jest.Mock;
@@ -67,6 +72,11 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
 
     notificationOrchestratorMock = {
       processAllotmentOutEvent: jest.fn().mockResolvedValue({}),
+      processIpoNewAnnouncementEvent: jest.fn().mockResolvedValue({}),
+      processLifecycleEvents: jest.fn().mockResolvedValue({}),
+      processIpoClosingTodayEvent: jest.fn().mockResolvedValue({}),
+      processIpoListingTodayEvent: jest.fn().mockResolvedValue({}),
+      processIpoListedPriceEvent: jest.fn().mockResolvedValue({}),
     };
 
     ipoGuruServiceMock = {
@@ -891,6 +901,80 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
           profitPercentage: new Prisma.Decimal(50),
         },
       });
+      expect(notificationOrchestratorMock.processIpoListedPriceEvent).toHaveBeenCalledWith(
+        'ipo-listed-1',
+        150,
+        50,
+      );
+    });
+
+    it('12b. should notify OPEN / CLOSING_TODAY / LISTING_TODAY strictly during daytime (>= 09:00 IST) without midnight or repeat spam', async () => {
+      const midnightIst = createISTDateTime('2026-10-01', 0, 5, 0);
+      const daytimeIst = createISTDateTime('2026-10-01', 9, 15, 0);
+
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-open-today',
+          status: IpoStatus.OPEN,
+          company: { displayName: 'Open Today Ltd', legalName: 'Open Today Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.OPEN, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+        {
+          id: 'ipo-close-today',
+          status: IpoStatus.CLOSING_TODAY,
+          company: { displayName: 'Close Today Ltd', legalName: 'Close Today Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.CLOSE, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+        {
+          id: 'ipo-list-today',
+          status: IpoStatus.LISTING_PENDING,
+          listingPrice: null,
+          company: { displayName: 'List Today Ltd', legalName: 'List Today Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.LISTING, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+      ]);
+
+      // Midnight tick must NOT fire daytime notifications
+      await service.processTimelineTransitions(midnightIst);
+      expect(notificationOrchestratorMock.processLifecycleEvents).not.toHaveBeenCalled();
+      expect(notificationOrchestratorMock.processIpoClosingTodayEvent).not.toHaveBeenCalled();
+      expect(notificationOrchestratorMock.processIpoListingTodayEvent).not.toHaveBeenCalled();
+
+      // 09:15 IST tick MUST fire each once
+      await service.processTimelineTransitions(daytimeIst);
+      expect(notificationOrchestratorMock.processLifecycleEvents).toHaveBeenCalledWith({
+        ipoId: 'ipo-open-today',
+        eventTypes: ['OPEN'],
+      });
+      expect(notificationOrchestratorMock.processIpoClosingTodayEvent).toHaveBeenCalledWith(
+        'ipo-close-today',
+        '2026-10-01',
+      );
+      expect(notificationOrchestratorMock.processIpoListingTodayEvent).toHaveBeenCalledWith(
+        'ipo-list-today',
+        '2026-10-01',
+      );
+
+      // Next tick same day must NOT repeat orchestrator calls
+      jest.clearAllMocks();
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-open-today',
+          status: IpoStatus.OPEN,
+          company: { displayName: 'Open Today Ltd', legalName: 'Open Today Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.OPEN, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+      ]);
+      await service.processTimelineTransitions(createISTDateTime('2026-10-01', 9, 20, 0));
+      expect(notificationOrchestratorMock.processLifecycleEvents).not.toHaveBeenCalled();
     });
 
     it('13. should NOT overwrite an already stored listing price', async () => {
