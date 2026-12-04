@@ -178,6 +178,7 @@ export class IpoTimelineSchedulerService
   private readonly dispatchedNewIpoNotifs = new Set<string>();
   private readonly dispatchedOpenNotifs = new Map<string, string>();
   private readonly dispatchedClosingTodayNotifs = new Map<string, string>();
+  private readonly dispatchedAllotmentExpectedNotifs = new Map<string, string>();
   private readonly dispatchedListingTodayNotifs = new Map<string, string>();
   private readonly dispatchedListedPriceNotifs = new Set<string>();
   private readonly backfillRetryState = new Map<
@@ -567,6 +568,20 @@ export class IpoTimelineSchedulerService
             );
           }
         }
+      }
+
+      if (
+        currentStatus === IpoStatus.ALLOTMENT_PENDING &&
+        allotmentDateStr &&
+        allotmentDateStr === todayStr &&
+        !ipo.allotmentResultAvailableAt &&
+        this.dispatchedAllotmentExpectedNotifs.get(ipo.id) !== allotmentDateStr &&
+        now >= createISTDateTime(allotmentDateStr, 9, 0, 0)
+      ) {
+        this.dispatchedAllotmentExpectedNotifs.set(ipo.id, allotmentDateStr);
+        this.notificationOrchestrator
+          ?.processIpoAllotmentExpectedTodayEvent?.(ipo.id, allotmentDateStr)
+          ?.catch(() => {});
       }
 
       // =========================================================================
@@ -1215,6 +1230,7 @@ export class IpoTimelineSchedulerService
       ...this.dispatchedNewIpoNotifs.values(),
       ...this.dispatchedOpenNotifs.keys(),
       ...this.dispatchedClosingTodayNotifs.keys(),
+      ...this.dispatchedAllotmentExpectedNotifs.keys(),
       ...this.dispatchedListingTodayNotifs.keys(),
       ...this.dispatchedListedPriceNotifs.values(),
     ]);
@@ -1226,6 +1242,7 @@ export class IpoTimelineSchedulerService
       this.dispatchedNewIpoNotifs.delete(id);
       this.dispatchedOpenNotifs.delete(id);
       this.dispatchedClosingTodayNotifs.delete(id);
+      this.dispatchedAllotmentExpectedNotifs.delete(id);
       this.dispatchedListingTodayNotifs.delete(id);
       this.dispatchedListedPriceNotifs.delete(id);
     };

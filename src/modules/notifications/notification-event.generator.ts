@@ -199,6 +199,34 @@ export class NotificationEventGenerator {
   }
 
   /**
+   * Generates an "Allotment Expected Today" reminder on the IPO's expected allotment day
+   * when registrar results are not yet confirmed available.
+   */
+  generateAllotmentExpectedTodayNotification(
+    userId: string,
+    ipo: IpoNotificationContext,
+    allotmentDateIso: string,
+  ): CreateNotificationInput {
+    const symbolText = ipo.symbol ? ` (${ipo.symbol})` : '';
+    return {
+      userId,
+      type: NotificationType.ALLOTTED_RESULT_AVAILABLE,
+      title: `${ipo.companyName} Allotment Expected Today`,
+      message: `Allotment for ${ipo.companyName}${symbolText} is expected today. Check status once registrar results are published.`,
+      relatedEntityType: 'IPO',
+      relatedEntityId: ipo.id,
+      metadata: {
+        ipoId: ipo.id,
+        companyName: ipo.companyName,
+        symbol: ipo.symbol ?? null,
+        eventKind: 'IPO_ALLOTMENT_EXPECTED',
+        eventDate: allotmentDateIso,
+      },
+      deduplicationKey: `ipo_allotment_expected:${ipo.id}:${allotmentDateIso}`,
+    };
+  }
+
+  /**
    * Generates a notification once an IPO's actual listing price is available,
    * including the listing gain/discount percentage vs issue price when known.
    */

@@ -759,6 +759,48 @@ describe('NotificationOrchestratorService Unit Tests (Phase 29.3)', () => {
         }),
       );
     });
+
+    it('S12. processIpoAllotmentExpectedTodayEvent notifies while ALLOTMENT_PENDING and skips once ALLOTMENT_COMPLETED', async () => {
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        status: 'ALLOTMENT_PENDING',
+        allotmentResultAvailableAt: null,
+        publicationStatus: 'PUBLISHED',
+      });
+      (mockPrismaService as any).userPushToken = {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'push-user-1' }]),
+      };
+      mockPrismaService.userSavedPan.findMany.mockResolvedValue([]);
+      mockPrismaService.allotmentCheckJob.findMany.mockResolvedValue([]);
+      mockRepository.createNotification.mockResolvedValue({ id: 'notif-allot-exp' });
+
+      const res = await service.processIpoAllotmentExpectedTodayEvent(
+        mockIpo.id,
+        '2026-12-09',
+      );
+      expect(res.createdCount).toBe(1);
+      expect(mockRepository.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'push-user-1',
+          title: `${mockIpo.company.displayName} Allotment Expected Today`,
+          deduplicationKey: `ipo_allotment_expected:${mockIpo.id}:2026-12-09`,
+        }),
+      );
+
+      jest.clearAllMocks();
+      mockPrismaService.ipo.findUnique.mockResolvedValue({
+        ...mockIpo,
+        status: 'ALLOTMENT_COMPLETED',
+        allotmentResultAvailableAt: new Date(),
+        publicationStatus: 'PUBLISHED',
+      });
+      const resCompleted = await service.processIpoAllotmentExpectedTodayEvent(
+        mockIpo.id,
+        '2026-12-09',
+      );
+      expect(resCompleted.createdCount).toBe(0);
+      expect(mockRepository.createNotification).not.toHaveBeenCalled();
+    });
   });
 
   describe('T. Failure Isolation', () => {

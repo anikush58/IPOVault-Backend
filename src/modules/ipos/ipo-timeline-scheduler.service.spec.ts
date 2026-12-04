@@ -35,6 +35,7 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
     processIpoNewAnnouncementEvent: jest.Mock;
     processLifecycleEvents: jest.Mock;
     processIpoClosingTodayEvent: jest.Mock;
+    processIpoAllotmentExpectedTodayEvent: jest.Mock;
     processIpoListingTodayEvent: jest.Mock;
     processIpoListedPriceEvent: jest.Mock;
   };
@@ -75,6 +76,7 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       processIpoNewAnnouncementEvent: jest.fn().mockResolvedValue({}),
       processLifecycleEvents: jest.fn().mockResolvedValue({}),
       processIpoClosingTodayEvent: jest.fn().mockResolvedValue({}),
+      processIpoAllotmentExpectedTodayEvent: jest.fn().mockResolvedValue({}),
       processIpoListingTodayEvent: jest.fn().mockResolvedValue({}),
       processIpoListedPriceEvent: jest.fn().mockResolvedValue({}),
     };
@@ -930,6 +932,15 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
           ],
         },
         {
+          id: 'ipo-allot-exp-today',
+          status: IpoStatus.ALLOTMENT_PENDING,
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Allot Exp Ltd', legalName: 'Allot Exp Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.BASIS_OF_ALLOTMENT, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+        {
           id: 'ipo-list-today',
           status: IpoStatus.LISTING_PENDING,
           listingPrice: null,
@@ -944,6 +955,7 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       await service.processTimelineTransitions(midnightIst);
       expect(notificationOrchestratorMock.processLifecycleEvents).not.toHaveBeenCalled();
       expect(notificationOrchestratorMock.processIpoClosingTodayEvent).not.toHaveBeenCalled();
+      expect(notificationOrchestratorMock.processIpoAllotmentExpectedTodayEvent).not.toHaveBeenCalled();
       expect(notificationOrchestratorMock.processIpoListingTodayEvent).not.toHaveBeenCalled();
 
       // 09:15 IST tick MUST fire each once
@@ -954,6 +966,10 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       });
       expect(notificationOrchestratorMock.processIpoClosingTodayEvent).toHaveBeenCalledWith(
         'ipo-close-today',
+        '2026-10-01',
+      );
+      expect(notificationOrchestratorMock.processIpoAllotmentExpectedTodayEvent).toHaveBeenCalledWith(
+        'ipo-allot-exp-today',
         '2026-10-01',
       );
       expect(notificationOrchestratorMock.processIpoListingTodayEvent).toHaveBeenCalledWith(

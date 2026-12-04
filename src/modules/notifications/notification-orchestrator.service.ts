@@ -904,6 +904,71 @@ export class NotificationOrchestratorService {
   }
 
   /**
+   * Notifies active users on the IPO's expected allotment date when allotment is still awaited.
+   */
+  async processIpoAllotmentExpectedTodayEvent(
+    ipoId: string,
+    allotmentDateIso: string,
+  ): Promise<OrchestrationResult> {
+    const result: OrchestrationResult = {
+      evaluatedCount: 0,
+      createdCount: 0,
+      suppressedCount: 0,
+    };
+
+    try {
+      const ipo = await this.prisma.ipo.findUnique({
+        where: { id: ipoId },
+        include: { company: true },
+      });
+      if (!ipo) return result;
+      if (
+        (ipo as { publicationStatus?: string }).publicationStatus &&
+        ipo.publicationStatus !== 'PUBLISHED'
+      ) {
+        return result;
+      }
+      if (
+        ipo.allotmentResultAvailableAt ||
+        ipo.status === 'ALLOTMENT_COMPLETED' ||
+        ipo.status === 'LISTED'
+      ) {
+        return result;
+      }
+
+      const targetUsers = await this.resolveTargetUserIds();
+      if (targetUsers.length === 0) return result;
+
+      const ipoContext: IpoNotificationContext = {
+        id: ipo.id,
+        companyName:
+          ipo.company?.displayName || ipo.company?.legalName || ipo.symbol || 'IPO',
+        symbol: ipo.symbol,
+        status: ipo.status,
+      };
+
+      for (const userId of targetUsers) {
+        result.evaluatedCount++;
+        const input = this.generator.generateAllotmentExpectedTodayNotification(
+          userId,
+          ipoContext,
+          allotmentDateIso,
+        );
+        const created = await this.repository.createNotification(input);
+        if (created) result.createdCount++;
+        else result.suppressedCount++;
+      }
+    } catch (err: unknown) {
+      this.logger.error(
+        `Allotment Expected Today notification orchestration failure (${ipoId}): ${(err as Error).message}`,
+        (err as Error).stack,
+      );
+    }
+
+    return result;
+  }
+
+  /**
    * Notifies active users on the IPO's listing day ("Lists Today").
    */
   async processIpoListingTodayEvent(
