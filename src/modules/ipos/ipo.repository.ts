@@ -476,9 +476,9 @@ export class IpoRepository {
           case 'CLOSING_TODAY': return 1;
           case 'OPEN': return 2;
           case 'UPCOMING': return 3;
+          case 'ALLOTMENT_COMPLETED': return 4;
           case 'CLOSED':
-          case 'ALLOTMENT_PENDING': return 4;
-          case 'ALLOTMENT_COMPLETED': return 5;
+          case 'ALLOTMENT_PENDING': return 5;
           case 'LISTING_PENDING':
           case 'LISTED': return 6;
           default: return 7;

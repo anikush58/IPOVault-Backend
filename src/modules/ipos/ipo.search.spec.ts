@@ -259,5 +259,41 @@ describe('Phase 25 — Smart IPO Search & Filtering Unit Tests', () => {
         }),
       );
     });
+
+    it('ranks ALLOTMENT_COMPLETED ahead of CLOSED and ALLOTMENT_PENDING in default smart sort', async () => {
+      const now = new Date('2026-12-04T12:00:00.000Z');
+      findManySpy.mockResolvedValueOnce([
+        {
+          id: 'ipo-pending',
+          status: 'ALLOTMENT_PENDING',
+          createdAt: now,
+          lifecycleEvents: [],
+          company: { legalName: 'Pending Co', displayName: 'Pending Co', financials: [] },
+        },
+        {
+          id: 'ipo-closed',
+          status: 'CLOSED',
+          createdAt: now,
+          lifecycleEvents: [],
+          company: { legalName: 'Closed Co', displayName: 'Closed Co', financials: [] },
+        },
+        {
+          id: 'ipo-allotment-out',
+          status: 'ALLOTMENT_COMPLETED',
+          createdAt: now,
+          lifecycleEvents: [],
+          company: { legalName: 'Allotment Out Co', displayName: 'Allotment Out Co', financials: [] },
+        },
+      ]);
+
+      const query = ipoListQuerySchema.parse({});
+      const rows = await repository.findMany(query, 0);
+
+      expect(rows.map((r) => r.id)).toEqual([
+        'ipo-allotment-out',
+        'ipo-pending',
+        'ipo-closed',
+      ]);
+    });
   });
 });

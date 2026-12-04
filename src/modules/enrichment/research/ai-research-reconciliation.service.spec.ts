@@ -295,6 +295,35 @@ describe('AiResearchReconciliationService', () => {
       expect(sectorDecision?.diagnosticCode).toBe('UNTRUSTED_SECONDARY_SOURCE');
       expect(sectorDecision?.statusReason).toContain('secondary or unverified');
     });
+
+    it('should protect canonical lifecycle status from AI web search overwrites even with tier-1 high-confidence candidates', () => {
+      const candidates: IpoResearchCandidates = {
+        diagnostics: {
+          status: 'SUCCESS',
+          diagnosticCode: 'SUCCESS',
+        },
+        status: createCandidate(
+          'status',
+          'CLOSED',
+          'https://www.nseindia.com/market-data/all-upcoming-issues-ipo',
+          'TIER_1_STATUTORY',
+          'Issue closed',
+          0.99,
+        ),
+      };
+
+      const summary = service.reconcile(
+        { ...baseIpo, status: 'ALLOTMENT_COMPLETED' },
+        candidates,
+        [],
+      );
+      const statusDecision = summary.decisions.find((d) => d.fieldKey === 'status');
+
+      expect(statusDecision?.status).toBe('PROTECTED');
+      expect(statusDecision?.diagnosticCode).toBe('CANONICAL_LIFECYCLE_PROTECTED');
+      expect(statusDecision?.autoApply).toBe(false);
+      expect(summary.appliedCount).toBe(0);
+    });
   });
 
   describe('Field Normalizations', () => {

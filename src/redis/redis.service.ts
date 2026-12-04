@@ -29,6 +29,14 @@ else
 end
 `;
 
+const EXTEND_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("pexpire", KEYS[1], ARGV[2])
+else
+  return 0
+end
+`;
+
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
@@ -248,6 +256,43 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       expiresAt: now + Math.max(1000, Math.round(ttlMs)),
     });
     return token;
+  }
+
+  /**
+   * Extends a held distributed lock only if the caller still owns the token.
+   */
+  public async extendLock(
+    key: string,
+    token: string,
+    ttlMs: number,
+  ): Promise<boolean> {
+    const fullKey = this.prefixKey(key);
+    const boundedTtl = Math.max(1000, Math.round(ttlMs));
+
+    if (this.isAvailable() && this.client) {
+      try {
+        const res = await this.client.eval(
+          EXTEND_LOCK_LUA,
+          1,
+          fullKey,
+          token,
+          String(boundedTtl),
+        );
+        return Number(res) === 1;
+      } catch (err: unknown) {
+        this.logger.debug(
+          `Redis extendLock failed for '${key}': ${(err as Error)?.message || err}`,
+        );
+      }
+    }
+
+    const local = this.localLocks.get(fullKey);
+    if (local && local.token === token) {
+      local.expiresAt = Date.now() + boundedTtl;
+      return true;
+    }
+
+    return false;
   }
 
   /**

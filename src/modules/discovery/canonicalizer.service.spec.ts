@@ -322,6 +322,94 @@ describe('CanonicalizerService issue-structure contract', () => {
       });
       expect(status).toBe('CLOSED');
     });
+
+    it('K. Automated ingestion (allowOverride = false) never downgrades ALLOTMENT_COMPLETED or reverts to DRAFT', () => {
+      expect(
+        deriveIpoStatus({
+          explicitStatus: 'DRAFT',
+          currentStatus: 'OPEN',
+          openDate: '2026-09-10',
+          closeDate: '2026-09-15',
+          nowDate,
+          allowOverride: false,
+        }),
+      ).toBe('OPEN');
+
+      expect(
+        deriveIpoStatus({
+          explicitStatus: 'CLOSED',
+          currentStatus: 'ALLOTMENT_COMPLETED',
+          openDate: '2026-09-01',
+          closeDate: '2026-09-03',
+          nowDate,
+          allowOverride: false,
+        }),
+      ).toBe('ALLOTMENT_COMPLETED');
+    });
+  });
+
+  it('preserves ALLOTMENT_COMPLETED and OPEN statuses when matched by SME/SEBI DRAFT or stale NSE CLOSED feeds', async () => {
+    const { db, prisma } = createFakePrisma();
+    seedSources(db);
+    const canonicalizer = new CanonicalizerService();
+
+    const created = await canonicalizer.apply(asTx(prisma), {
+      discovered: normalizeDiscoveredIpo(
+        mockObservationPayload({
+          ipo: { status: 'OPEN' },
+          lifecycle: { openDate: '2026-09-10', closeDate: '2026-09-15' },
+        }),
+      ),
+      match: { decision: 'CREATE', confidence: 'HIGH' },
+      sourceId: EXCHANGE_SOURCE_ID,
+      sourceReference: 'nse://ipo/MOCK',
+      retrievedAt: new Date('2026-09-12T10:00:00.000Z'),
+    });
+
+    // Simulate timeline scheduler advancing IPO to ALLOTMENT_COMPLETED
+    db.ipos[0].status = 'ALLOTMENT_COMPLETED';
+
+    // Subsequent SME/SEBI discovery payload carrying status: 'DRAFT' must NOT revert to DRAFT
+    await canonicalizer.apply(asTx(prisma), {
+      discovered: normalizeDiscoveredIpo(
+        mockObservationPayload({
+          ipo: { status: 'DRAFT' },
+          lifecycle: { openDate: '2026-09-10', closeDate: '2026-09-15' },
+        }),
+      ),
+      match: {
+        decision: 'MATCH_IPO',
+        confidence: 'HIGH',
+        ipoId: created.ipoId,
+        companyId: created.companyId,
+      },
+      sourceId: FILING_SOURCE_ID,
+      sourceReference: 'sebi://rhp',
+      retrievedAt: new Date('2026-09-16T10:00:00.000Z'),
+    });
+
+    expect(db.ipos[0].status).toBe('ALLOTMENT_COMPLETED');
+
+    // Subsequent stale NSE payload carrying status: 'CLOSED' must NOT downgrade ALLOTMENT_COMPLETED
+    await canonicalizer.apply(asTx(prisma), {
+      discovered: normalizeDiscoveredIpo(
+        mockObservationPayload({
+          ipo: { status: 'CLOSED' },
+          lifecycle: { openDate: '2026-09-10', closeDate: '2026-09-15' },
+        }),
+      ),
+      match: {
+        decision: 'MATCH_IPO',
+        confidence: 'HIGH',
+        ipoId: created.ipoId,
+        companyId: created.companyId,
+      },
+      sourceId: EXCHANGE_SOURCE_ID,
+      sourceReference: 'nse://ipo/MOCK',
+      retrievedAt: new Date('2026-09-16T12:00:00.000Z'),
+    });
+
+    expect(db.ipos[0].status).toBe('ALLOTMENT_COMPLETED');
   });
 });
 

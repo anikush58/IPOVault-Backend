@@ -21,6 +21,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { Env } from '../../config/env';
 import { AdminValidationService } from '../admin/admin-validation.service';
 import { EnrichmentOrchestratorService } from '../enrichment/enrichment-orchestrator.service';
+import { deriveIpoStatus } from '../ipos/ipo-lifecycle.policy';
 import {
   IpoFieldDiff,
   IpoGuruFetchResult,
@@ -1196,13 +1197,18 @@ export class IpoGuruService {
             reason: `Monotonic guard: IPO is in protected ${existingIpo.status} status`,
           });
         } else if (existingIpo.status === IpoStatus.DRAFT) {
-          const derivedStatus =
+          const candidateStatus =
             status ||
-            (openDate
-              ? this.isOpeningDayOrPastIST(openDate)
-                ? IpoStatus.OPEN
-                : IpoStatus.UPCOMING
-              : IpoStatus.UPCOMING);
+            deriveIpoStatus({
+              currentStatus: IpoStatus.DRAFT,
+              openDate: openDate ? openDate.toISOString().slice(0, 10) : null,
+              closeDate: closeDate ? closeDate.toISOString().slice(0, 10) : null,
+              allowOverride: false,
+            });
+          const derivedStatus =
+            candidateStatus === IpoStatus.DRAFT
+              ? IpoStatus.UPCOMING
+              : candidateStatus;
           updateData.status = derivedStatus;
           updatedFields.push('status');
           diffs.push({ field: 'status', before: existingIpo.status, after: derivedStatus });
@@ -1424,13 +1430,18 @@ export class IpoGuruService {
         companyId = company.id;
         if (rawLogo) updatedFields.push('logoUrl');
 
-        const initialStatus =
+        const candidateInitialStatus =
           status ||
-          (openDate
-            ? this.isOpeningDayOrPastIST(openDate)
-              ? IpoStatus.OPEN
-              : IpoStatus.UPCOMING
-            : IpoStatus.UPCOMING);
+          deriveIpoStatus({
+            currentStatus: IpoStatus.DRAFT,
+            openDate: openDate ? openDate.toISOString().slice(0, 10) : null,
+            closeDate: closeDate ? closeDate.toISOString().slice(0, 10) : null,
+            allowOverride: false,
+          });
+        const initialStatus =
+          candidateInitialStatus === IpoStatus.DRAFT
+            ? IpoStatus.UPCOMING
+            : candidateInitialStatus;
         targetStatusResult = initialStatus;
 
         if (!pubEligibility.eligible) {
@@ -2292,7 +2303,7 @@ export class IpoGuruService {
     if (!statusStr) return null;
     const upper = statusStr.trim().toUpperCase();
     if (upper === 'UPCOMING' || upper === 'ANNOUNCED') return IpoStatus.UPCOMING;
-    if (upper === 'OPEN') return IpoStatus.OPEN;
+    if (upper === 'OPEN' || upper === 'ACTIVE' || upper === 'LIVE') return IpoStatus.OPEN;
     if (upper === 'CLOSED') return IpoStatus.CLOSED;
     if (upper === 'LISTED') return IpoStatus.LISTED;
     return null;

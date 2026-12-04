@@ -33,6 +33,7 @@ export type ResearchDiagnosticCode =
   | 'UNTRUSTED_SECONDARY_SOURCE'
   | 'CONFLICTS_WITH_ADMIN_LOCK'
   | 'CONFLICTS_WITH_OFFICIAL_DATA'
+  | 'CANONICAL_LIFECYCLE_PROTECTED'
   | 'DATABASE_VALUE_PRESERVED';
 
 export interface ResearchAgentDiagnostics {

@@ -746,6 +746,13 @@ describe('AllotmentService & Resolver Integration', () => {
             text: async () => `var rf=JSON.parse('${JSON.stringify(items)}');`,
           } as unknown as Response);
         }
+        if (urlStr.includes('0uz601ms56.execute-api')) {
+          return Promise.resolve({
+            ok: false,
+            status: 404,
+            json: async () => ({ message: 'Record not found' }),
+          } as unknown as Response);
+        }
         return Promise.reject(new Error(`Unexpected fetch to ${urlStr}`));
       });
 
@@ -3338,6 +3345,13 @@ describe('AllotmentService & Resolver Integration', () => {
       const kfinSpy = jest
         .spyOn(localKfin, 'resolveRegistrarIpoCode')
         .mockResolvedValue('94818267561');
+      const kfinCanarySpy = jest
+        .spyOn(localKfin, 'checkAllotment')
+        .mockResolvedValue({
+          status: AllotmentStatus.APPLICATION_NOT_FOUND,
+          sourceCode: 'KFINTECH',
+          checkedAt: new Date(),
+        });
 
       prismaMock.ipo.findUnique.mockResolvedValue({
         id: '77777777-7777-4777-8777-777777777701',
@@ -3369,6 +3383,92 @@ describe('AllotmentService & Resolver Integration', () => {
         dispatcherMock.dispatchAllotmentOutAndAutoChecks,
       ).toHaveBeenCalledWith('77777777-7777-4777-8777-777777777701');
       kfinSpy.mockRestore();
+      kfinCanarySpy.mockRestore();
+    });
+
+    it('rejects premature transition in checkIpoAllotmentAvailability when canary returns NOT_YET_AVAILABLE or IPO is pre-close/DRAFT', async () => {
+      const localKfin = moduleAdapterForTest(service);
+      const resolveSpy = jest
+        .spyOn(localKfin, 'resolveRegistrarIpoCode')
+        .mockResolvedValue('94818267561');
+      const canarySpy = jest
+        .spyOn(localKfin, 'checkAllotment')
+        .mockResolvedValue({
+          status: AllotmentStatus.NOT_YET_AVAILABLE,
+          sourceCode: 'KFINTECH',
+          checkedAt: new Date(),
+        });
+
+      try {
+        // 1. Dropdown present but canary returns NOT_YET_AVAILABLE -> must NOT transition
+        prismaMock.ipo.findUnique.mockResolvedValueOnce({
+          id: 'ipo-probe-not-live',
+          status: 'ALLOTMENT_PENDING',
+          publicationStatus: 'PUBLISHED',
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Not Live Ltd', legalName: 'Not Live Limited' },
+          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          sourceIdentities: [],
+          participants: [],
+          lifecycleEvents: [],
+        });
+        prismaMock.ipoAllotmentConfig.findUnique.mockResolvedValueOnce({
+          registrar: 'KFINTECH',
+          registrarIpoCode: null,
+          enabled: true,
+        });
+
+        const resNotLive = await service.checkIpoAllotmentAvailability('ipo-probe-not-live');
+        expect(resNotLive).toEqual({
+          available: false,
+          status: 'ALLOTMENT_PENDING',
+        });
+        expect(prismaMock.ipo.updateMany).not.toHaveBeenCalled();
+
+        // 2. DRAFT publicationStatus -> refused before probing
+        prismaMock.ipo.findUnique.mockResolvedValueOnce({
+          id: 'ipo-probe-draft',
+          status: 'ALLOTMENT_PENDING',
+          publicationStatus: 'DRAFT',
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Draft Ltd', legalName: 'Draft Limited' },
+          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          sourceIdentities: [],
+          participants: [],
+          lifecycleEvents: [],
+        });
+
+        const resDraft = await service.checkIpoAllotmentAvailability('ipo-probe-draft');
+        expect(resDraft).toEqual({
+          available: false,
+          status: 'ALLOTMENT_PENDING',
+        });
+        expect(prismaMock.ipo.updateMany).not.toHaveBeenCalled();
+
+        // 3. OPEN IPO prior to closeDate 17:00 IST -> refused before probing
+        const futureClose = new Date(Date.now() + 2 * 86_400_000);
+        prismaMock.ipo.findUnique.mockResolvedValueOnce({
+          id: 'ipo-probe-open',
+          status: 'OPEN',
+          publicationStatus: 'PUBLISHED',
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Open Ltd', legalName: 'Open Limited' },
+          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          sourceIdentities: [],
+          participants: [],
+          lifecycleEvents: [{ eventType: 'CLOSE', eventDate: futureClose }],
+        });
+
+        const resOpen = await service.checkIpoAllotmentAvailability('ipo-probe-open');
+        expect(resOpen).toEqual({
+          available: false,
+          status: 'OPEN',
+        });
+        expect(prismaMock.ipo.updateMany).not.toHaveBeenCalled();
+      } finally {
+        resolveSpy.mockRestore();
+        canarySpy.mockRestore();
+      }
     });
   });
 });

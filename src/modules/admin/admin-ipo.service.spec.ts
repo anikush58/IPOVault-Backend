@@ -3,7 +3,7 @@ import { AdminIpoService } from './admin-ipo.service';
 import { AdminValidationService } from './admin-validation.service';
 import { AdminProvenanceResolver } from './admin-provenance.resolver';
 import { PrismaService } from '../../database/prisma.service';
-import { ExchangeListing, MarketSegment, PublicationStatus } from '@prisma/client';
+import { ExchangeListing, IpoStatus, MarketSegment, PublicationStatus } from '@prisma/client';
 
 describe('AdminIpoService & AdminValidationService', () => {
   let adminIpoService: AdminIpoService;
@@ -88,6 +88,7 @@ describe('AdminIpoService & AdminValidationService', () => {
         id: 'ipo-uuid-1',
         publicationStatus: PublicationStatus.DRAFT,
       }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       delete: jest.fn().mockResolvedValue({ id: 'ipo-uuid-1' }),
     },
     ipoLifecycleEvent: {
@@ -160,6 +161,7 @@ describe('AdminIpoService & AdminValidationService', () => {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     ipoChangeEvent: {
+      create: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
   };
@@ -4067,6 +4069,115 @@ describe('AdminIpoService & AdminValidationService', () => {
       expect(Number(created.totalAssets)).toBe(500);
 
       warnSpy.mockRestore();
+    });
+  });
+
+  describe('Admin allotment out timestamp backfill & status audit', () => {
+    it('sets allotmentResultAvailableAt and records audit when updateIpo transitions to ALLOTMENT_COMPLETED', async () => {
+      mockPrisma.ipo.update.mockClear();
+      mockPrisma.ipoChangeEvent.create.mockClear();
+
+      const existingIpo: any = {
+        id: 'ipo-matangi-1',
+        companyId: 'comp-matangi-1',
+        symbol: 'MATANGI',
+        status: IpoStatus.ALLOTMENT_PENDING,
+        publicationStatus: PublicationStatus.PUBLISHED,
+        allotmentResultAvailableAt: null,
+        company: {
+          id: 'comp-matangi-1',
+          legalName: 'Matangi Rubbers Limited',
+          displayName: 'Matangi Rubbers',
+          financials: [],
+        },
+        lifecycleEvents: [],
+        allotmentConfig: null,
+        offerCategories: [],
+        documents: [],
+        participants: [],
+        gmpObservations: [],
+      };
+
+      mockPrisma.ipo.findUnique.mockResolvedValueOnce(existingIpo);
+
+      await adminIpoService.updateIpo('ipo-matangi-1', {
+        status: IpoStatus.ALLOTMENT_COMPLETED,
+      });
+
+      expect(mockPrisma.ipo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'ipo-matangi-1' },
+          data: expect.objectContaining({
+            status: IpoStatus.ALLOTMENT_COMPLETED,
+            allotmentResultAvailableAt: expect.any(Date),
+          }),
+        }),
+      );
+      expect(mockPrisma.ipoChangeEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            ipoId: 'ipo-matangi-1',
+            fieldName: 'status',
+            oldValue: IpoStatus.ALLOTMENT_PENDING,
+            newValue: IpoStatus.ALLOTMENT_COMPLETED,
+            sourceReference: 'admin:update-ipo',
+          }),
+        }),
+      );
+    });
+
+    it('preserves existing allotmentResultAvailableAt when already set', async () => {
+      mockPrisma.ipo.update.mockClear();
+      const existingTimestamp = new Date('2026-12-03T12:00:00.000Z');
+
+      const existingIpo: any = {
+        id: 'ipo-matangi-2',
+        companyId: 'comp-matangi-2',
+        symbol: 'MATANGI2',
+        status: IpoStatus.ALLOTMENT_COMPLETED,
+        publicationStatus: PublicationStatus.PUBLISHED,
+        allotmentResultAvailableAt: existingTimestamp,
+        company: {
+          id: 'comp-matangi-2',
+          legalName: 'Matangi Rubbers 2',
+          displayName: 'Matangi 2',
+          financials: [],
+        },
+        lifecycleEvents: [],
+        allotmentConfig: null,
+        offerCategories: [],
+        documents: [],
+        participants: [],
+        gmpObservations: [],
+      };
+
+      mockPrisma.ipo.findUnique.mockResolvedValueOnce(existingIpo);
+
+      await adminIpoService.updateIpo('ipo-matangi-2', {
+        status: IpoStatus.ALLOTMENT_COMPLETED,
+      });
+
+      const updateArg = mockPrisma.ipo.update.mock.calls[0][0];
+      expect(updateArg.data.allotmentResultAvailableAt).toBeUndefined();
+    });
+
+    it('backfills allotmentResultAvailableAt in bulkUpdateStatus for ALLOTMENT_COMPLETED', async () => {
+      mockPrisma.ipo.updateMany.mockClear();
+
+      await adminIpoService.bulkUpdateStatus(
+        ['ipo-1', 'ipo-2'],
+        IpoStatus.ALLOTMENT_COMPLETED,
+      );
+
+      expect(mockPrisma.ipo.updateMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.ipo.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: { in: ['ipo-1', 'ipo-2'] } },
+        data: { status: IpoStatus.ALLOTMENT_COMPLETED },
+      });
+      expect(mockPrisma.ipo.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: { in: ['ipo-1', 'ipo-2'] }, allotmentResultAvailableAt: null },
+        data: { allotmentResultAvailableAt: expect.any(Date) },
+      });
     });
   });
 });

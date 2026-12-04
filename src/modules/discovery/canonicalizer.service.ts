@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
   IpoChangeType,
-  IpoStatus,
   LifecycleEventType,
   Prisma,
   ProvenanceEntityType,
@@ -21,6 +20,13 @@ import {
   type IssueStructureField,
   type IssueStructureValues,
 } from './issue-structure';
+import {
+  deriveIpoStatus,
+  DeriveStatusParams,
+  PROTECTED_DISCOVERY_STATUSES as PROTECTED_IPO_STATUSES,
+} from '../ipos/ipo-lifecycle.policy';
+
+export { deriveIpoStatus, DeriveStatusParams, PROTECTED_IPO_STATUSES };
 
 type Tx = Prisma.TransactionClient;
 
@@ -99,63 +105,6 @@ const LIFECYCLE_TYPES: Array<{
     fieldName: 'lifecycle.demat_credit_date',
   },
 ];
-
-export type DeriveStatusParams = {
-  explicitStatus?: string | null;
-  currentStatus?: string | null;
-  openDate?: string | null;
-  closeDate?: string | null;
-  nowDate?: Date;
-};
-
-export const PROTECTED_IPO_STATUSES = new Set<IpoStatus>([
-  IpoStatus.ALLOTMENT_PENDING,
-  IpoStatus.ALLOTMENT_COMPLETED,
-  IpoStatus.LISTING_PENDING,
-  IpoStatus.LISTED,
-  IpoStatus.WITHDRAWN,
-  IpoStatus.CANCELLED,
-]);
-
-export function deriveIpoStatus(params: DeriveStatusParams): IpoStatus {
-  const { explicitStatus, currentStatus, openDate, closeDate } = params;
-  const nowStr = (params.nowDate ?? new Date()).toISOString().slice(0, 10);
-
-  // When explicit status is explicitly provided (e.g. Admin manual status change), respect the explicit status override
-  if (explicitStatus && explicitStatus !== currentStatus) {
-    return explicitStatus as IpoStatus;
-  }
-
-  if (currentStatus && PROTECTED_IPO_STATUSES.has(currentStatus as IpoStatus)) {
-    return currentStatus as IpoStatus;
-  }
-
-  if (explicitStatus && PROTECTED_IPO_STATUSES.has(explicitStatus as IpoStatus)) {
-    return explicitStatus as IpoStatus;
-  }
-
-  if (explicitStatus && explicitStatus !== 'DRAFT') {
-    return explicitStatus as IpoStatus;
-  }
-
-  if (openDate && openDate > nowStr) {
-    return IpoStatus.UPCOMING;
-  }
-
-  if (openDate && closeDate && openDate <= nowStr && nowStr <= closeDate) {
-    return IpoStatus.OPEN;
-  }
-
-  if (openDate && !closeDate && openDate <= nowStr) {
-    return IpoStatus.OPEN;
-  }
-
-  if (closeDate && closeDate < nowStr) {
-    return IpoStatus.CLOSED;
-  }
-
-  return (currentStatus as IpoStatus) ?? (explicitStatus as IpoStatus) ?? IpoStatus.DRAFT;
-}
 
 @Injectable()
 export class CanonicalizerService {
@@ -288,6 +237,7 @@ export class CanonicalizerService {
       openDate: discovered.lifecycle.openDate,
       closeDate: discovered.lifecycle.closeDate,
       nowDate: retrievedAt,
+      allowOverride: false,
     });
 
     return tx.ipo.create({
@@ -379,6 +329,7 @@ export class CanonicalizerService {
       openDate,
       closeDate,
       nowDate: retrievedAt,
+      allowOverride: false,
     });
 
     const next = {

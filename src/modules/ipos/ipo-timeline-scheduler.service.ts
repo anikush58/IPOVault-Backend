@@ -43,32 +43,27 @@ import {
   sanitizeRegistrarIpoCode,
 } from '../allotment/allotment.types';
 
+import {
+  addDaysToDateStr,
+  createISTDateTime,
+  getNowInIST,
+  IPO_STATUS_ORDER,
+  PROTECTED_TIMELINE_STATUSES,
+  recordStatusChangeAudit,
+} from './ipo-lifecycle.policy';
+
+export {
+  addDaysToDateStr,
+  createISTDateTime,
+  getNowInIST,
+  IPO_STATUS_ORDER,
+  PROTECTED_TIMELINE_STATUSES,
+};
+
 export interface TimelineSchedulerConfig {
   enabled: boolean;
   intervalMs: number;
 }
-
-/**
- * Status hierarchy ranks to strictly enforce monotonic forward progression.
- */
-export const IPO_STATUS_ORDER: Record<IpoStatus, number> = {
-  DRAFT: 0,
-  UPCOMING: 10,
-  OPEN: 20,
-  CLOSING_TODAY: 25,
-  CLOSED: 30,
-  ALLOTMENT_PENDING: 35,
-  ALLOTMENT_COMPLETED: 40,
-  LISTING_PENDING: 45,
-  LISTED: 50,
-  WITHDRAWN: 99,
-  CANCELLED: 99,
-};
-
-export const PROTECTED_TIMELINE_STATUSES = new Set<IpoStatus>([
-  IpoStatus.WITHDRAWN,
-  IpoStatus.CANCELLED,
-]);
 
 export const BACKFILL_MAX_AGE_DAYS = 14;
 export const BACKFILL_MAX_ATTEMPTS = 5;
@@ -86,60 +81,6 @@ export interface AllotmentBackfillRetryEntry {
 
 export interface AllotmentAvailabilityCheckOptions {
   skipForceRefresh?: boolean;
-}
-
-/**
- * Calculates current time components in Asia/Kolkata (IST = UTC+05:30).
- */
-export function getNowInIST(now: Date = new Date()) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-
-  const parts = formatter.formatToParts(now);
-  const getPart = (type: string) =>
-    parts.find((p) => p.type === type)?.value || '00';
-
-  const year = parseInt(getPart('year'), 10);
-  const month = parseInt(getPart('month'), 10);
-  const day = parseInt(getPart('day'), 10);
-  const hour = parseInt(getPart('hour'), 10);
-  const minute = parseInt(getPart('minute'), 10);
-  const second = parseInt(getPart('second'), 10);
-  const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-
-  return { year, month, day, hour, minute, second, dateStr };
-}
-
-/**
- * Constructs a Date object representing the given dateStr (YYYY-MM-DD) at target IST time.
- */
-export function createISTDateTime(
-  dateStr: string,
-  hours: number,
-  minutes: number = 0,
-  seconds: number = 0,
-): Date {
-  const h = String(hours).padStart(2, '0');
-  const m = String(minutes).padStart(2, '0');
-  const s = String(seconds).padStart(2, '0');
-  return new Date(`${dateStr}T${h}:${m}:${s}+05:30`);
-}
-
-/**
- * Computes a new date string (YYYY-MM-DD) offset by a given number of days in UTC.
- */
-export function addDaysToDateStr(dateStr: string, days: number): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d + days));
-  return date.toISOString().slice(0, 10);
 }
 
 export const CANARY_DUMMY_PAN = 'ABCDE1234F';
@@ -178,6 +119,7 @@ export class IpoTimelineSchedulerService
   private readonly dispatchedNewIpoNotifs = new Set<string>();
   private readonly dispatchedOpenNotifs = new Map<string, string>();
   private readonly dispatchedClosingTodayNotifs = new Map<string, string>();
+  private readonly dispatchedClosedNotifs = new Map<string, string>();
   private readonly dispatchedAllotmentExpectedNotifs = new Map<string, string>();
   private readonly dispatchedListingTodayNotifs = new Map<string, string>();
   private readonly dispatchedListedPriceNotifs = new Set<string>();
@@ -232,9 +174,11 @@ export class IpoTimelineSchedulerService
   public getConfig(): TimelineSchedulerConfig {
     const enabled =
       process.env.IPO_TIMELINE_SCHEDULER_ENABLED !== 'false';
-    const intervalMs = Number(
+    const rawInterval = Number(
       process.env.IPO_TIMELINE_SCHEDULER_INTERVAL_MS || 60000,
     );
+    const intervalMs =
+      Number.isFinite(rawInterval) && rawInterval >= 1000 ? rawInterval : 60000;
     return { enabled, intervalMs };
   }
 
@@ -309,6 +253,23 @@ export class IpoTimelineSchedulerService
     }
 
     this.isProcessing = true;
+    const extendLockFn = (
+      this.redisService as {
+        extendLock?: (key: string, token: string, ttlMs: number) => Promise<boolean>;
+      } | undefined
+    )?.extendLock;
+    const lockRenewTimer =
+      this.redisService && typeof extendLockFn === 'function'
+        ? setInterval(() => {
+            extendLockFn
+              .call(this.redisService, TIMELINE_SCHEDULER_LOCK_KEY, lockToken, lockTtlMs)
+              .catch(() => false);
+          }, Math.max(Math.floor(lockTtlMs / 2), 10_000))
+        : null;
+    if (lockRenewTimer && typeof lockRenewTimer.unref === 'function') {
+      lockRenewTimer.unref();
+    }
+
     try {
       await this.processTimelineTransitions();
     } catch (err: unknown) {
@@ -317,6 +278,9 @@ export class IpoTimelineSchedulerService
         (err as Error).stack,
       );
     } finally {
+      if (lockRenewTimer) {
+        clearInterval(lockRenewTimer);
+      }
       this.isProcessing = false;
       if (this.redisService && lockToken) {
         await this.redisService.releaseLock(TIMELINE_SCHEDULER_LOCK_KEY, lockToken);
@@ -439,11 +403,19 @@ export class IpoTimelineSchedulerService
             data: { status: IpoStatus.OPEN },
           });
           if (updated.count > 0) {
+            const prevStatus = currentStatus;
             currentStatus = IpoStatus.OPEN;
             summary.openedCount += updated.count;
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) UPCOMING -> OPEN (LIVE_NOW)`,
             );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: prevStatus,
+              toStatus: IpoStatus.OPEN,
+              sourceReference: 'scheduler:ipo-timeline:open-threshold',
+              detectedAt: now,
+            });
           }
         }
       }
@@ -481,11 +453,19 @@ export class IpoTimelineSchedulerService
             data: { status: IpoStatus.CLOSING_TODAY },
           });
           if (updated.count > 0) {
+            const prevStatus = currentStatus;
             currentStatus = IpoStatus.CLOSING_TODAY;
             summary.closingTodayCount += updated.count;
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) -> CLOSING_TODAY`,
             );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: prevStatus,
+              toStatus: IpoStatus.CLOSING_TODAY,
+              sourceReference: 'scheduler:ipo-timeline:closing-today',
+              detectedAt: now,
+            });
           }
         }
       }
@@ -529,11 +509,25 @@ export class IpoTimelineSchedulerService
             data: { status: IpoStatus.CLOSED },
           });
           if (updated.count > 0) {
+            const prevStatus = currentStatus;
             currentStatus = IpoStatus.CLOSED;
             summary.closedCount += updated.count;
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) -> CLOSED`,
             );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: prevStatus,
+              toStatus: IpoStatus.CLOSED,
+              sourceReference: 'scheduler:ipo-timeline:close-threshold',
+              detectedAt: now,
+            });
+            if (this.dispatchedClosedNotifs.get(ipo.id) !== closeDateStr) {
+              this.dispatchedClosedNotifs.set(ipo.id, closeDateStr);
+              this.notificationOrchestrator
+                ?.processLifecycleEvents?.({ ipoId: ipo.id, eventTypes: ['CLOSE'] })
+                ?.catch(() => {});
+            }
           }
         }
       }
@@ -566,6 +560,13 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) CLOSED -> ALLOTMENT_PENDING (Allotment Awaited)`,
             );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: IpoStatus.CLOSED,
+              toStatus: IpoStatus.ALLOTMENT_PENDING,
+              sourceReference: 'scheduler:ipo-timeline:allotment-awaited',
+              detectedAt: now,
+            });
           }
         }
       }
@@ -605,9 +606,29 @@ export class IpoTimelineSchedulerService
           pollingEndThreshold = createISTDateTime(endDayStr, 23, 59, 59);
         } else if (listingDateStr) {
           pollingEndThreshold = createISTDateTime(listingDateStr, 23, 59, 59);
+        } else if (closeDateStr) {
+          const endDayStr = addDaysToDateStr(closeDateStr, 3);
+          pollingEndThreshold = createISTDateTime(endDayStr, 23, 59, 59);
         }
 
-        if (pollingStartThreshold && now >= pollingStartThreshold) {
+        const windowAnchorStr =
+          listingDateStr || allotmentDateStr || closeDateStr;
+        const maxPollingCutoff = windowAnchorStr
+          ? createISTDateTime(
+              addDaysToDateStr(windowAnchorStr, BACKFILL_MAX_AGE_DAYS),
+              23,
+              59,
+              59,
+            )
+          : null;
+        const withinMaxPollingHorizon =
+          !maxPollingCutoff || now <= maxPollingCutoff;
+
+        if (
+          pollingStartThreshold &&
+          now >= pollingStartThreshold &&
+          withinMaxPollingHorizon
+        ) {
           // Check 5-minute per-IPO polling throttle (300,000 ms) within standard window,
           // or 60-minute throttle if past scheduled window or previously unmapped/conflicting/disabled
           const prevReason = this.lastAllotmentCheckReason.get(ipo.id);
@@ -666,6 +687,7 @@ export class IpoTimelineSchedulerService
               });
 
               if (updated.count > 0) {
+                const prevStatus = currentStatus;
                 currentStatus = IpoStatus.ALLOTMENT_COMPLETED;
                 summary.allotmentConfirmedCount += updated.count;
                 this.lastAllotmentPollingAt.delete(ipo.id); // Stop polling immediately
@@ -673,6 +695,15 @@ export class IpoTimelineSchedulerService
                 this.logger.log(
                   `[Timeline Allotment Check] Confirmed allotment results live for IPO '${ipo.company.displayName}' (${ipo.id}) on registrar '${checkDetail.adapterCode || 'UNKNOWN'}' (code: '${checkDetail.discoveredCode}'). Transitioned to ALLOTMENT_COMPLETED (ALLOTMENT_OUT)`,
                 );
+
+                await recordStatusChangeAudit(this.prisma, {
+                  ipoId: ipo.id,
+                  fromStatus: prevStatus,
+                  toStatus: IpoStatus.ALLOTMENT_COMPLETED,
+                  sourceCode: checkDetail.adapterCode,
+                  sourceReference: `scheduler:ipo-timeline:allotment-confirmed:${checkDetail.adapterCode || 'UNKNOWN'}`,
+                  detectedAt: now,
+                });
 
                 // Coordinate Allotment Out (Free users) + Pro-only automatic allotment checks
                 this.dispatchAllotmentOutAndAutoChecks(ipo.id);
@@ -745,6 +776,7 @@ export class IpoTimelineSchedulerService
             data: { status: IpoStatus.LISTED },
           });
           if (updated.count > 0) {
+            const prevStatus = currentStatus;
             currentStatus = IpoStatus.LISTED;
             summary.listedCount += updated.count;
             this.lastAllotmentPollingAt.delete(ipo.id);
@@ -752,6 +784,47 @@ export class IpoTimelineSchedulerService
             this.logger.log(
               `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) -> LISTED`,
             );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: prevStatus,
+              toStatus: IpoStatus.LISTED,
+              sourceReference: 'scheduler:ipo-timeline:listing-threshold',
+              detectedAt: now,
+            });
+          }
+        }
+      } else if (
+        (currentStatus === IpoStatus.CLOSED ||
+          currentStatus === IpoStatus.ALLOTMENT_PENDING) &&
+        listingDateStr
+      ) {
+        const listingThreshold = createISTDateTime(listingDateStr, 10, 0, 0);
+        if (now >= listingThreshold) {
+          const updated = await this.prisma.ipo.updateMany({
+            where: {
+              id: ipo.id,
+              status: {
+                in: [IpoStatus.CLOSED, IpoStatus.ALLOTMENT_PENDING],
+              },
+            },
+            data: { status: IpoStatus.LISTED },
+          });
+          if (updated.count > 0) {
+            const prevStatus = currentStatus;
+            currentStatus = IpoStatus.LISTED;
+            summary.listedCount += updated.count;
+            this.lastAllotmentPollingAt.delete(ipo.id);
+            this.lastAllotmentCheckReason.delete(ipo.id);
+            this.logger.log(
+              `[Timeline] Fallback-transitioned IPO '${ipo.company.displayName}' (${ipo.id}) ${prevStatus} -> LISTED on listing threshold (allotment unconfirmed)`,
+            );
+            await recordStatusChangeAudit(this.prisma, {
+              ipoId: ipo.id,
+              fromStatus: prevStatus,
+              toStatus: IpoStatus.LISTED,
+              sourceReference: 'scheduler:ipo-timeline:listing-fallback',
+              detectedAt: now,
+            });
           }
         }
       }
@@ -1230,6 +1303,7 @@ export class IpoTimelineSchedulerService
       ...this.dispatchedNewIpoNotifs.values(),
       ...this.dispatchedOpenNotifs.keys(),
       ...this.dispatchedClosingTodayNotifs.keys(),
+      ...this.dispatchedClosedNotifs.keys(),
       ...this.dispatchedAllotmentExpectedNotifs.keys(),
       ...this.dispatchedListingTodayNotifs.keys(),
       ...this.dispatchedListedPriceNotifs.values(),
@@ -1242,6 +1316,7 @@ export class IpoTimelineSchedulerService
       this.dispatchedNewIpoNotifs.delete(id);
       this.dispatchedOpenNotifs.delete(id);
       this.dispatchedClosingTodayNotifs.delete(id);
+      this.dispatchedClosedNotifs.delete(id);
       this.dispatchedAllotmentExpectedNotifs.delete(id);
       this.dispatchedListingTodayNotifs.delete(id);
       this.dispatchedListedPriceNotifs.delete(id);
@@ -1614,6 +1689,7 @@ export class IpoTimelineSchedulerService
   }> {
     const awaitedIpos = await this.prisma.ipo.findMany({
       where: {
+        publicationStatus: PublicationStatus.PUBLISHED,
         OR: [
           {
             status: {
@@ -1667,7 +1743,38 @@ export class IpoTimelineSchedulerService
     }> = [];
     let totalUpdated = 0;
 
-    for (const ipo of awaitedIpos) {
+    const todayIstStr = getNowInIST(now).dateStr;
+    const eligibleIpos = awaitedIpos.filter((ipo) => {
+      if (
+        ipo.status === IpoStatus.OPEN ||
+        ipo.status === IpoStatus.CLOSING_TODAY
+      ) {
+        const closeEvt = ipo.lifecycleEvents?.find(
+          (e) => e.eventType === LifecycleEventType.CLOSE,
+        );
+        const allotEvt = ipo.lifecycleEvents?.find(
+          (e) => e.eventType === LifecycleEventType.BASIS_OF_ALLOTMENT,
+        );
+        const closeDateStr = closeEvt?.eventDate
+          ? closeEvt.eventDate.toISOString().slice(0, 10)
+          : undefined;
+        const allotDateStr = allotEvt?.eventDate
+          ? allotEvt.eventDate.toISOString().slice(0, 10)
+          : undefined;
+
+        const isPastCloseCutoff = closeDateStr
+          ? now >= createISTDateTime(closeDateStr, 17, 0, 0)
+          : false;
+        const isPastAllotmentDay = allotDateStr
+          ? allotDateStr < todayIstStr
+          : false;
+
+        return isPastCloseCutoff || isPastAllotmentDay;
+      }
+      return true;
+    });
+
+    for (const ipo of eligibleIpos) {
       const checkDetail = await this.checkAllotmentAvailabilityDetailed(ipo);
       const isConfirmed = checkDetail.confirmed;
       if (isConfirmed) {
@@ -1707,6 +1814,14 @@ export class IpoTimelineSchedulerService
           this.logger.log(
             `[Manual Allotment Check] Confirmed allotment results live for IPO '${ipo.company.displayName}' (${ipo.id}). Transitioned to ALLOTMENT_COMPLETED (ALLOTMENT_OUT)`,
           );
+          await recordStatusChangeAudit(this.prisma, {
+            ipoId: ipo.id,
+            fromStatus: ipo.status,
+            toStatus: IpoStatus.ALLOTMENT_COMPLETED,
+            sourceCode: checkDetail.adapterCode,
+            sourceReference: `manual:allotment-check-awaited:${checkDetail.adapterCode || 'UNKNOWN'}`,
+            detectedAt: now,
+          });
 
           // Coordinate Allotment Out (Free users) + Pro-only automatic allotment checks
           this.dispatchAllotmentOutAndAutoChecks(ipo.id);
@@ -1726,7 +1841,7 @@ export class IpoTimelineSchedulerService
     }
 
     return {
-      totalChecked: awaitedIpos.length,
+      totalChecked: eligibleIpos.length,
       totalUpdated,
       results,
     };

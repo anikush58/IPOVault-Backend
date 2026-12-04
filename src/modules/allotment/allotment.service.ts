@@ -1,5 +1,16 @@
 import { forwardRef, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { IpoStatus, ParticipantRole, Prisma } from '@prisma/client';
+import {
+  IpoStatus,
+  LifecycleEventType,
+  ParticipantRole,
+  Prisma,
+  PublicationStatus,
+} from '@prisma/client';
+import {
+  createISTDateTime,
+  PROTECTED_TIMELINE_STATUSES,
+  recordStatusChangeAudit,
+} from '../ipos/ipo-lifecycle.policy';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { PrismaService } from '../../database/prisma.service';
@@ -248,6 +259,13 @@ export class AllotmentService {
               this.logger.log(
                 `[Allotment] Confirmed allotment live via checkAllotment for IPO '${request.ipoId}'. Transitioned to ALLOTMENT_COMPLETED`,
               );
+              await recordStatusChangeAudit(this.prisma, {
+                ipoId: request.ipoId,
+                fromStatus: ipo.status,
+                toStatus: IpoStatus.ALLOTMENT_COMPLETED,
+                sourceCode: adapter.code,
+                sourceReference: `allotment:check:${adapter.code}`,
+              });
               this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
                 request.ipoId,
               );
@@ -318,6 +336,47 @@ export class AllotmentService {
         available: false,
         status: ipo.status,
       };
+    }
+
+    const rawPubStatus = (ipo as { publicationStatus?: PublicationStatus })
+      .publicationStatus;
+    if (rawPubStatus && rawPubStatus !== PublicationStatus.PUBLISHED) {
+      return {
+        available: false,
+        status: ipo.status,
+      };
+    }
+
+    if (
+      PROTECTED_TIMELINE_STATUSES.has(ipo.status) ||
+      ipo.status === IpoStatus.DRAFT ||
+      ipo.status === IpoStatus.UPCOMING
+    ) {
+      return {
+        available: false,
+        status: ipo.status,
+      };
+    }
+
+    if (
+      ipo.status === IpoStatus.OPEN ||
+      ipo.status === IpoStatus.CLOSING_TODAY
+    ) {
+      const closeEvt = ipo.lifecycleEvents?.find(
+        (e) => e.eventType === LifecycleEventType.CLOSE,
+      );
+      const closeDateStr = closeEvt?.eventDate
+        ? closeEvt.eventDate.toISOString().slice(0, 10)
+        : undefined;
+      if (
+        !closeDateStr ||
+        new Date() < createISTDateTime(closeDateStr, 17, 0, 0)
+      ) {
+        return {
+          available: false,
+          status: ipo.status,
+        };
+      }
     }
 
     const isPostAllotmentStage =
@@ -518,6 +577,45 @@ export class AllotmentService {
             };
           }
 
+          const rawConfigCode = ipo.allotmentConfig?.registrarIpoCode?.trim();
+          if (liveProbeCode !== rawConfigCode) {
+            await this.persistVerifiedRegistrarCode(
+              ipo.id,
+              adapter.code,
+              liveProbeCode,
+              'availability probe',
+            );
+          }
+
+          if (typeof adapter.checkAllotment === 'function') {
+            const canaryResult = await adapter.checkAllotment({
+              ipoId: ipo.id,
+              registrarIpoCode: liveProbeCode,
+              identifierType: AllotmentIdentifierType.PAN,
+              identifierValue: 'ABCDE1234F',
+              companyName: ipo.company.displayName,
+              companyLegalName: ipo.company.legalName,
+              symbol: ipo.symbol || undefined,
+              requireLiveActiveList: true,
+            });
+
+            const isLiveCanaryConfirmed =
+              canaryResult.status === AllotmentStatus.APPLICATION_NOT_FOUND ||
+              canaryResult.status === AllotmentStatus.ALLOTTED ||
+              canaryResult.status === AllotmentStatus.PARTIALLY_ALLOTTED ||
+              canaryResult.status === AllotmentStatus.NOT_ALLOTTED;
+
+            if (!isLiveCanaryConfirmed) {
+              this.logger.debug(
+                `[Allotment Availability Probe] IPO '${ipo.company.displayName}' (${ipo.id}) present in ${adapter.code} dropdown (code: '${liveProbeCode}') but canary returned ${canaryResult.status}`,
+              );
+              return {
+                available: false,
+                status: ipo.status,
+              };
+            }
+          }
+
           const now = new Date();
           const updatePayload: Prisma.IpoUpdateManyMutationInput = {
             status: IpoStatus.ALLOTMENT_COMPLETED,
@@ -541,25 +639,29 @@ export class AllotmentService {
             data: updatePayload,
           });
 
-          const rawConfigCode = ipo.allotmentConfig?.registrarIpoCode?.trim();
-          if (liveProbeCode !== rawConfigCode) {
-            await this.persistVerifiedRegistrarCode(
-              ipo.id,
-              adapter.code,
-              liveProbeCode,
-              'availability probe',
-            );
+          if ((transitioned?.count ?? 0) === 0) {
+            return {
+              available: false,
+              status: ipo.status,
+            };
           }
 
           this.logger.log(
             `[Allotment Availability Probe] Live availability confirmed for IPO '${ipo.company.displayName}' (${ipo.id}). Transitioned to ALLOTMENT_COMPLETED`,
           );
 
-          if (transitioned?.count > 0) {
-            this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
-              ipo.id,
-            );
-          }
+          await recordStatusChangeAudit(this.prisma, {
+            ipoId: ipo.id,
+            fromStatus: ipo.status,
+            toStatus: IpoStatus.ALLOTMENT_COMPLETED,
+            sourceCode: adapter.code,
+            sourceReference: `allotment:availability-probe:${adapter.code}`,
+            detectedAt: now,
+          });
+
+          this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
+            ipo.id,
+          );
 
           return {
             available: true,

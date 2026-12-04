@@ -19,6 +19,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { deriveIpoStatus } from '../discovery/canonicalizer.service';
+import { recordStatusChangeAudit } from '../ipos/ipo-lifecycle.policy';
 import { normalizeName } from '../allotment/allotment.matching';
 import {
   AdminIpoQueryDto,
@@ -387,6 +388,10 @@ export class AdminIpoService {
         ...(dto.marketSegment ? { marketSegment: dto.marketSegment } : {}),
         ...(dto.exchange ? { exchange: dto.exchange } : {}),
         status: derivedStatus,
+        ...(derivedStatus === IpoStatus.ALLOTMENT_COMPLETED &&
+        !existing.allotmentResultAvailableAt
+          ? { allotmentResultAvailableAt: new Date() }
+          : {}),
         ...(dto.publicationStatus
           ? { publicationStatus: dto.publicationStatus }
           : {}),
@@ -522,6 +527,16 @@ export class AdminIpoService {
           : {}),
       },
     });
+
+    if (derivedStatus !== existing.status) {
+      await recordStatusChangeAudit(this.prisma, {
+        ipoId: id,
+        fromStatus: existing.status,
+        toStatus: derivedStatus,
+        sourceCode: 'ADMIN',
+        sourceReference: 'admin:update-ipo',
+      });
+    }
 
     if (
       dto.openDate !== undefined ||
@@ -1223,9 +1238,24 @@ export class AdminIpoService {
       });
     }
 
+    const updateData: Prisma.IpoUpdateInput = {
+      publicationStatus: PublicationStatus.PUBLISHED,
+    };
+    if (detail.status === IpoStatus.DRAFT) {
+      const derivedStatus = deriveIpoStatus({
+        currentStatus: detail.status,
+        openDate: detail.openDate,
+        closeDate: detail.closeDate,
+        allowOverride: false,
+      });
+      if (derivedStatus !== IpoStatus.DRAFT) {
+        updateData.status = derivedStatus;
+      }
+    }
+
     const updated = await this.prisma.ipo.update({
       where: { id },
-      data: { publicationStatus: PublicationStatus.PUBLISHED },
+      data: updateData,
     });
 
     await this.ensureAdminSourceIdentity(id, updated.symbol);
@@ -1387,6 +1417,13 @@ export class AdminIpoService {
       data: { status },
     });
 
+    if (status === IpoStatus.ALLOTMENT_COMPLETED) {
+      await this.prisma.ipo.updateMany({
+        where: { id: { in: ids }, allotmentResultAvailableAt: null },
+        data: { allotmentResultAvailableAt: new Date() },
+      });
+    }
+
     for (const id of ids) {
       try {
         await this.ensureAdminSourceIdentity(id);
@@ -1422,9 +1459,24 @@ export class AdminIpoService {
           continue;
         }
 
+        const updateData: Prisma.IpoUpdateInput = {
+          publicationStatus: PublicationStatus.PUBLISHED,
+        };
+        if (detail.status === IpoStatus.DRAFT) {
+          const derivedStatus = deriveIpoStatus({
+            currentStatus: detail.status,
+            openDate: detail.openDate,
+            closeDate: detail.closeDate,
+            allowOverride: false,
+          });
+          if (derivedStatus !== IpoStatus.DRAFT) {
+            updateData.status = derivedStatus;
+          }
+        }
+
         const updated = await this.prisma.ipo.update({
           where: { id },
-          data: { publicationStatus: PublicationStatus.PUBLISHED },
+          data: updateData,
         });
         await this.ensureAdminSourceIdentity(id, updated.symbol);
         publishedIds.push(id);

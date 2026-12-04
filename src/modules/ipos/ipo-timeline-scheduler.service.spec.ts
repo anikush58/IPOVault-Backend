@@ -3252,4 +3252,151 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
       }
     });
   });
+
+  describe('Lifecycle Audit & Guardrail Regressions', () => {
+    it('fallback-transitions ALLOTMENT_PENDING / CLOSED IPOs to LISTED on listingDate 10:00 IST when allotment was not confirmed', async () => {
+      const nowAtListing = createISTDateTime('2026-10-05', 10, 5, 0);
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-sme-stuck-allotment',
+          status: IpoStatus.ALLOTMENT_PENDING,
+          allotmentResultAvailableAt: null,
+          listingPrice: null,
+          company: { displayName: 'SME Stuck Ltd', legalName: 'SME Stuck Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.CLOSE, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+            { eventType: LifecycleEventType.LISTING, eventDate: new Date('2026-10-05T00:00:00.000Z') },
+          ],
+          allotmentConfig: { enabled: false, registrar: 'UNMAPPED' },
+        },
+      ]);
+
+      const result = await service.processTimelineTransitions(nowAtListing);
+      expect(result.listedCount).toBe(1);
+      expect(prismaMock.ipo.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'ipo-sme-stuck-allotment',
+          status: { in: [IpoStatus.CLOSED, IpoStatus.ALLOTMENT_PENDING] },
+        },
+        data: { status: IpoStatus.LISTED },
+      });
+    });
+
+    it('stops Section 5 allotment polling once 14-day BACKFILL_MAX_AGE_DAYS horizon expires', async () => {
+      const nowAfter15Days = createISTDateTime('2026-10-20', 12, 0, 0);
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-stale-unconfirmed',
+          status: IpoStatus.ALLOTMENT_PENDING,
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Stale Pending Ltd', legalName: 'Stale Pending Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.CLOSE, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+            { eventType: LifecycleEventType.BASIS_OF_ALLOTMENT, eventDate: new Date('2026-10-02T00:00:00.000Z') },
+          ],
+          allotmentConfig: { enabled: true, registrar: 'KFINTECH' },
+        },
+      ]);
+
+      await service.processTimelineTransitions(nowAfter15Days);
+      expect(resolverMock.resolveAdapter).not.toHaveBeenCalled();
+    });
+
+    it('dispatches CLOSE lifecycle notification once when transitioning to CLOSED', async () => {
+      const nowAtClose = createISTDateTime('2026-10-01', 17, 5, 0);
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-close-notif',
+          status: IpoStatus.CLOSING_TODAY,
+          company: { displayName: 'Close Notif Ltd', legalName: 'Close Notif Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.CLOSE, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+        },
+      ]);
+
+      await service.processTimelineTransitions(nowAtClose);
+      expect(notificationOrchestratorMock.processLifecycleEvents).toHaveBeenCalledWith({
+        ipoId: 'ipo-close-notif',
+        eventTypes: ['CLOSE'],
+      });
+    });
+
+    it('checkAllotmentForAwaitedIpos enforces PUBLISHED scope and skips OPEN/CLOSING_TODAY IPOs before 17:00 IST close cutoff', async () => {
+      const morningOnCloseDay = createISTDateTime('2026-10-01', 11, 0, 0);
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-closing-morning',
+          status: IpoStatus.CLOSING_TODAY,
+          publicationStatus: 'PUBLISHED',
+          company: { displayName: 'Closing Morning Ltd', legalName: 'Closing Morning Limited' },
+          lifecycleEvents: [
+            { eventType: LifecycleEventType.CLOSE, eventDate: new Date('2026-10-01T00:00:00.000Z') },
+          ],
+          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: '88356314970', enabled: true },
+        },
+      ]);
+
+      const res = await service.checkAllotmentForAwaitedIpos(morningOnCloseDay);
+      expect(prismaMock.ipo.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            publicationStatus: 'PUBLISHED',
+          }),
+        }),
+      );
+      expect(res.totalChecked).toBe(0);
+      expect(res.totalUpdated).toBe(0);
+      expect(resolverMock.resolveAdapter).not.toHaveBeenCalled();
+    });
+
+    it('extends Redis distributed lock while a long tick is running', async () => {
+      jest.useFakeTimers();
+      try {
+        const redisMock = {
+          acquireLock: jest.fn().mockResolvedValue('lock-tok-1'),
+          extendLock: jest.fn().mockResolvedValue(true),
+          releaseLock: jest.fn().mockResolvedValue(undefined),
+        };
+        const lockedService = new IpoTimelineSchedulerService(
+          prismaMock as unknown as PrismaService,
+          resolverMock as unknown as RegistrarResolver,
+          notificationOrchestratorMock as any,
+          ipoGuruServiceMock as any,
+          allotmentJobServiceMock as any,
+          undefined,
+          redisMock as any,
+        );
+
+        let resolveFindMany!: (rows: unknown[]) => void;
+        prismaMock.ipo.findMany.mockReturnValue(
+          new Promise((resolve) => {
+            resolveFindMany = resolve;
+          }),
+        );
+
+        const tickPromise = lockedService.tick();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Advance past half of lockTtlMs (29.5s) to trigger heartbeat extension
+        jest.advanceTimersByTime(31_000);
+        expect(redisMock.extendLock).toHaveBeenCalledWith(
+          'lock:scheduler:ipo-timeline',
+          'lock-tok-1',
+          59_000,
+        );
+
+        resolveFindMany([]);
+        await tickPromise;
+        expect(redisMock.releaseLock).toHaveBeenCalledWith(
+          'lock:scheduler:ipo-timeline',
+          'lock-tok-1',
+        );
+        lockedService.onModuleDestroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
 });

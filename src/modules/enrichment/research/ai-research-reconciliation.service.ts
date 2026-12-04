@@ -653,6 +653,32 @@ export class AiResearchReconciliationService {
       candidate.sourceAuthority === 'TIER_2_REGISTRAR' ||
       candidate.sourceAuthority === 'TIER_3_ISSUER';
 
+    // Rule: Canonical lifecycle status is owned by the timeline scheduler, allotment confirmation, and admin overrides.
+    // Never let AI web search auto-overwrite IPO lifecycle status.
+    if (fieldKey === 'status') {
+      decisions.push({
+        fieldKey,
+        fieldLabel,
+        entityType,
+        currentValue: normalizedCurrent,
+        currentValueDisplay: displayCurrent,
+        existingProvenance: existingProv,
+        candidateValue: normalizedCandidate,
+        candidateValueDisplay: displayCandidate,
+        status: 'PROTECTED',
+        diagnosticCode: 'CANONICAL_LIFECYCLE_PROTECTED',
+        statusReason:
+          'Canonical lifecycle status is governed by the timeline scheduler, allotment verification, or admin review.',
+        sourceUrl: candidate.sourceUrl,
+        sourceAuthority: candidate.sourceAuthority,
+        evidence: candidate.evidence,
+        confidence: candidate.confidence,
+        autoApply: false,
+        applied: false,
+      });
+      return;
+    }
+
     // Rule: Never overwrite Admin Manual entries
     if (isExistingManual) {
       decisions.push({

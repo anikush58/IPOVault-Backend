@@ -5494,6 +5494,9 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
       if (type === 'success') {
         toast.style.backgroundColor = '#10B981';
         toast.style.color = '#FFFFFF';
+      } else if (type === 'warning') {
+        toast.style.backgroundColor = '#D97706';
+        toast.style.color = '#FFFFFF';
       } else if (type === 'error') {
         toast.style.backgroundColor = '#EF4444';
         toast.style.color = '#FFFFFF';
@@ -5510,11 +5513,12 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
         toast.style.transform = 'translateY(0)';
       });
 
+      const duration = type === 'warning' ? 5000 : 2500;
       setTimeout(() => {
         toast.style.opacity = '0';
         toast.style.transform = 'translateY(12px)';
         setTimeout(() => toast.remove(), 300);
-      }, 2500);
+      }, duration);
     }
 
     function onLogoError(img) {
@@ -5570,6 +5574,9 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
           throw new Error(errData.message || 'HTTP ' + res.status);
         }
 
+        const resJson = await res.json().catch(() => null);
+        const updatedIpo = resJson && resJson.data ? resJson.data : resJson;
+
         selectEl.setAttribute('data-prev-status', newStatus);
         const norm = newStatus.toUpperCase();
         let statusPillClass = norm.toLowerCase();
@@ -5583,7 +5590,11 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
         selectEl.className = 'status-pill-select ' + statusPillClass;
 
         const label = norm === 'ALLOTMENT_COMPLETED' ? 'Allotment Out' : (norm === 'ALLOTMENT_PENDING' || norm === 'ALLOTMENT_AWAITED' || norm === 'ALLOTMENT_AWAITING') ? 'Allotment Awaiting' : norm === 'CLOSING_TODAY' ? 'Closing Today' : norm === 'OPEN' ? 'Live Now' : norm;
-        showToast('Status updated to ' + label, 'success');
+        if (updatedIpo && updatedIpo.publicationStatus && updatedIpo.publicationStatus !== 'PUBLISHED') {
+          showToast('Status updated to ' + label + ' (IPO is ' + updatedIpo.publicationStatus + ' — publish it to reflect in app)', 'warning');
+        } else {
+          showToast('Status updated to ' + label, 'success');
+        }
 
         if (typeof fetchKpis === 'function') fetchKpis();
       } catch (err) {
