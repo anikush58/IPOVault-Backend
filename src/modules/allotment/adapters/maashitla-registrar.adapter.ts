@@ -8,10 +8,7 @@ import {
 } from '../allotment.types';
 import { maskIdentifier } from '../allotment.utils';
 import { BaseRegistrarAdapter } from './base-registrar.adapter';
-import {
-  matchRegistrarCompany,
-  normalizeName,
-} from '../allotment.matching';
+import { matchRegistrarCompany, normalizeName } from '../allotment.matching';
 import {
   mapRegistrarCategory,
   deduplicateCategoryRecords,
@@ -73,6 +70,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
         return resolved;
       }
       companyName = resolved;
+      request.registrarIpoCode = companyName;
     }
 
     try {
@@ -163,7 +161,8 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
             status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
             sourceCode: this.code,
             checkedAt,
-            errorMessage: 'Failed to parse JSON response from Maashitla AWS gateway',
+            errorMessage:
+              'Failed to parse JSON response from Maashitla AWS gateway',
           };
         }
 
@@ -266,8 +265,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     let parsed: Record<string, unknown> | Record<string, unknown>[];
     try {
       parsed = (await response.json()) as
-        | Record<string, unknown>
-        | Record<string, unknown>[];
+        Record<string, unknown> | Record<string, unknown>[];
     } catch {
       return {
         status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
@@ -332,7 +330,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       : Array.isArray((raw as Record<string, unknown>).data)
         ? ((raw as Record<string, unknown>).data as Record<string, unknown>[])
         : Array.isArray((raw as Record<string, unknown>).result)
-          ? ((raw as Record<string, unknown>).result as Record<string, unknown>[])
+          ? ((raw as Record<string, unknown>).result as Record<
+              string,
+              unknown
+            >[])
           : [];
 
     const parseRecord = (obj: Record<string, unknown>) => {
@@ -377,7 +378,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           obj.sharesApplied === undefined &&
           obj.sharesAllotted === undefined
         ) {
-          return { errorStatus: AllotmentStatus.SOURCE_RESPONSE_INVALID, rawMsg };
+          return {
+            errorStatus: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+            rawMsg,
+          };
         }
       }
 
@@ -442,7 +446,9 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
         obj.category_type ??
         obj.applied_category;
       const rawCategoryStr =
-        rawCat !== undefined && rawCat !== null ? String(rawCat).trim() : undefined;
+        rawCat !== undefined && rawCat !== null
+          ? String(rawCat).trim()
+          : undefined;
       const canonicalCategory = mapRegistrarCategory(rawCategoryStr);
 
       const applicantName =
@@ -512,8 +518,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       for (const p of parsedItems) {
         if (p.categoryResult) {
           validCategories.push(p.categoryResult);
-          if (!applicantName && p.applicantName) applicantName = p.applicantName;
-          if (!rawResponseRef && p.rawResponseRef) rawResponseRef = p.rawResponseRef;
+          if (!applicantName && p.applicantName)
+            applicantName = p.applicantName;
+          if (!rawResponseRef && p.rawResponseRef)
+            rawResponseRef = p.rawResponseRef;
         } else if (p.errorStatus) {
           validCategories.push({
             status: p.errorStatus,
@@ -524,7 +532,8 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
 
       if (validCategories.length === 0) {
         return {
-          status: errorItem?.errorStatus || AllotmentStatus.APPLICATION_NOT_FOUND,
+          status:
+            errorItem?.errorStatus || AllotmentStatus.APPLICATION_NOT_FOUND,
           sourceCode: this.code,
           checkedAt,
           errorMessage: errorItem?.rawMsg,
@@ -611,7 +620,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       const forceRefresh = Boolean(
         request.requireLiveActiveList && !request.skipForceRefresh,
       );
-      const list = await this.fetchActiveCompanyList(forceRefresh);
+      const list = await this.fetchActiveCompanyList(forceRefresh, request);
       return this.matchCompanyInList(list, request, checkedAt);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -636,9 +645,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
    * Fetches live active public issues list from Maashitla API, cached for 3.5 minutes.
    * Endpoints: GET https://api.maashitla.com/api/public-issue/companies & /api/companies
    */
-  public async fetchActiveCompanyList(forceRefresh = false): Promise<
-    Array<{ code: string; name: string }>
-  > {
+  public async fetchActiveCompanyList(
+    forceRefresh = false,
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<Array<{ code: string; name: string }>> {
     const now = Date.now();
     if (
       !forceRefresh &&
@@ -662,7 +672,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       return this.inFlightDiscovery;
     }
 
-    this.inFlightDiscovery = this.discoverCompanyListFromApi();
+    this.inFlightDiscovery = this.discoverCompanyListFromApi(request);
     try {
       const items = await this.inFlightDiscovery;
       this.cachedCompanyList = { items, fetchedAt: Date.now() };
@@ -679,9 +689,9 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     }
   }
 
-  private async discoverCompanyListFromApi(): Promise<
-    Array<{ code: string; name: string }>
-  > {
+  private async discoverCompanyListFromApi(
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<Array<{ code: string; name: string }>> {
     const baseUrl =
       process.env.MAASHITLA_API_URL || 'https://api.maashitla.com/api';
     const endpoints = [
@@ -696,6 +706,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       try {
         const response = await this.fetchWithRetry(`${baseUrl}${endpoint}`, {
           method: 'GET',
+          dispatcher: this.createStickyDispatcher(request),
           headers: {
             'Content-Type': 'application/json',
             'ngrok-skip-browser-warning': 'true',

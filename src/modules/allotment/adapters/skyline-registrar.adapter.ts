@@ -74,6 +74,7 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
         return resolved;
       }
       companyCode = resolved;
+      request.registrarIpoCode = companyCode;
     }
 
     try {
@@ -109,7 +110,7 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       const forceRefresh = Boolean(
         request.requireLiveActiveList && !request.skipForceRefresh,
       );
-      const companies = await this.fetchCompanyList(forceRefresh);
+      const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
         return this.createErrorResult(
           request,
@@ -138,16 +139,19 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
   /**
    * Fetches and parses the list of companies from Skyline's IPO portal.
    */
-  async fetchCompanyList(forceRefresh = false): Promise<SkylineCompanyOption[]> {
+  async fetchCompanyList(
+    forceRefresh = false,
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<SkylineCompanyOption[]> {
     const now = Date.now();
     if (!forceRefresh && this.cachedCompanies && this.cacheExpiry > now) {
       return this.cachedCompanies;
     }
 
     if (!forceRefresh && this.redisService?.isAvailable()) {
-      const redisCached = await this.redisService.getJson<SkylineCompanyOption[]>(
-        SKYLINE_REDIS_COMPANY_LIST_KEY,
-      );
+      const redisCached = await this.redisService.getJson<
+        SkylineCompanyOption[]
+      >(SKYLINE_REDIS_COMPANY_LIST_KEY);
       if (Array.isArray(redisCached) && redisCached.length > 0) {
         this.cachedCompanies = redisCached;
         this.cacheExpiry = now + SKYLINE_COMPANY_LIST_TTL_MS;
@@ -159,13 +163,16 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       process.env.SKYLINE_BASE_URL || 'https://www.skylinerta.com';
     const response = await this.fetchWithRetry(`${baseUrl}/ipo.php`, {
       method: 'GET',
+      dispatcher: this.createStickyDispatcher(request),
       headers: {
         Referer: `${baseUrl}/`,
       },
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch Skyline company list: HTTP ${response.status}`);
+      throw new Error(
+        `Failed to fetch Skyline company list: HTTP ${response.status}`,
+      );
     }
 
     const html = await response.text();
@@ -201,7 +208,12 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
     while ((m = regex.exec(selectMatch[0])) !== null) {
       const code = m[1]?.trim();
       const name = m[2]?.trim();
-      if (code && code !== '0' && code !== '' && !code.toLowerCase().includes('select')) {
+      if (
+        code &&
+        code !== '0' &&
+        code !== '' &&
+        !code.toLowerCase().includes('select')
+      ) {
         options.push({ code, name });
       }
     }
@@ -369,12 +381,17 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
         // Parse headers from row 0
         const headers = [
           ...rows[0].matchAll(/<(?:th|td)[^>]*>([\s\S]*?)<\/(?:th|td)>/gi),
-        ].map((m) => m[1].replace(/<[^>]+>/g, '').trim().toUpperCase());
+        ].map((m) =>
+          m[1]
+            .replace(/<[^>]+>/g, '')
+            .trim()
+            .toUpperCase(),
+        );
 
         // Parse data from row 1
-        const cells = [
-          ...rows[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi),
-        ].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
+        const cells = [...rows[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(
+          (m) => m[1].replace(/<[^>]+>/g, '').trim(),
+        );
 
         if (cells.length > 0) {
           matchedData = true;
@@ -401,12 +418,15 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
 
     // Pattern 2: List / div-based result (`.resultsec` or `.dtl_list`)
     if (!matchedData && html.includes('resultsec')) {
-      const listItems = [
-        ...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi),
-      ].map((m) => m[1]);
+      const listItems = [...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)].map(
+        (m) => m[1],
+      );
 
       for (const item of listItems) {
-        const cleanText = item.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const cleanText = item
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
         if (/name/i.test(cleanText)) {
           const parts = cleanText.split(/:\s*/);
           if (parts[1]) {

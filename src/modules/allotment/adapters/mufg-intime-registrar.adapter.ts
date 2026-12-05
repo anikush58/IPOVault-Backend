@@ -8,10 +8,7 @@ import {
   NormalizedAllotmentResult,
 } from '../allotment.types';
 import { maskIdentifier } from '../allotment.utils';
-import {
-  matchRegistrarCompany,
-  normalizeName,
-} from '../allotment.matching';
+import { matchRegistrarCompany, normalizeName } from '../allotment.matching';
 import { BaseRegistrarAdapter } from './base-registrar.adapter';
 import {
   mapRegistrarCategory,
@@ -94,6 +91,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
         return resolved;
       }
       clientId = resolved;
+      request.registrarIpoCode = clientId;
     }
 
     try {
@@ -137,7 +135,10 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
   }
 
   public extractSessionId(response: Response): string | undefined {
-    if (response?.headers && typeof (response.headers as any).getSetCookie === 'function') {
+    if (
+      response?.headers &&
+      typeof (response.headers as any).getSetCookie === 'function'
+    ) {
       const cookies = (response.headers as any).getSetCookie();
       if (Array.isArray(cookies) && cookies.length > 0) {
         for (const c of cookies) {
@@ -146,7 +147,9 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
         }
       }
     }
-    const rawCookie = response?.headers?.get ? response.headers.get('set-cookie') : undefined;
+    const rawCookie = response?.headers?.get
+      ? response.headers.get('set-cookie')
+      : undefined;
     if (rawCookie) {
       const match = /ASP\.NET_SessionId=([^;]+)/i.exec(rawCookie);
       if (match) return match[1];
@@ -355,7 +358,9 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
           const applied = Number(sharesStr ?? 0);
           const price = priceStr ? Number(priceStr) : undefined;
           const rawCategoryStr =
-            rawCat !== undefined && rawCat !== null ? String(rawCat).trim() : undefined;
+            rawCat !== undefined && rawCat !== null
+              ? String(rawCat).trim()
+              : undefined;
           const canonicalCategory = mapRegistrarCategory(rawCategoryStr);
 
           if (!firstApplicantName && nameStr) {
@@ -600,7 +605,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       const forceRefresh = Boolean(
         request.requireLiveActiveList && !request.skipForceRefresh,
       );
-      const list = await this.getActiveCompanyList(forceRefresh);
+      const list = await this.getActiveCompanyList(forceRefresh, request);
       return this.matchCompanyInList([...list], request, checkedAt);
     } catch (err: unknown) {
       if (err instanceof MufgCompanyListHttpError) {
@@ -632,7 +637,10 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
     return MufgIntimeRegistrarAdapter.DEFAULT_COMPANY_LIST_CACHE_TTL_MS;
   }
 
-  private async getActiveCompanyList(forceRefresh = false): Promise<MufgCompanyListItem[]> {
+  private async getActiveCompanyList(
+    forceRefresh = false,
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<MufgCompanyListItem[]> {
     const now = Date.now();
     const ttlMs = this.getCompanyListCacheTtlMs();
     if (!forceRefresh && this.cachedCompanyList) {
@@ -643,9 +651,9 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
     }
 
     if (!forceRefresh && this.redisService?.isAvailable()) {
-      const redisCached = await this.redisService.getJson<MufgCompanyListItem[]>(
-        MUFG_REDIS_COMPANY_LIST_KEY,
-      );
+      const redisCached = await this.redisService.getJson<
+        MufgCompanyListItem[]
+      >(MUFG_REDIS_COMPANY_LIST_KEY);
       if (Array.isArray(redisCached) && redisCached.length > 0) {
         this.cachedCompanyList = { items: redisCached, fetchedAt: Date.now() };
         return [...redisCached];
@@ -656,7 +664,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       return this.inFlightCompanyListPromise;
     }
 
-    const fetchPromise = this.fetchAndCacheCompanyList();
+    const fetchPromise = this.fetchAndCacheCompanyList(request);
     this.inFlightCompanyListPromise = fetchPromise;
     try {
       return await fetchPromise;
@@ -667,7 +675,9 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
     }
   }
 
-  private async fetchAndCacheCompanyList(): Promise<MufgCompanyListItem[]> {
+  private async fetchAndCacheCompanyList(
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<MufgCompanyListItem[]> {
     const baseHost =
       process.env.MUFG_INTIME_BASE_URL || 'https://in.mpms.mufg.com';
     const companyListUrl =
@@ -676,6 +686,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
 
     const response = await this.fetchWithRetry(companyListUrl, {
       method: 'POST',
+      dispatcher: this.createStickyDispatcher(request),
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         Accept: 'application/json, text/javascript, */*; q=0.01',

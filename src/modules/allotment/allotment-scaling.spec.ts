@@ -14,7 +14,11 @@ import {
 } from './allotment-queue.service';
 import { AllotmentRepository } from './allotment.repository';
 import { AllotmentService } from './allotment.service';
-import { AllotmentIdentifierType, AllotmentStatus } from './allotment.types';
+import {
+  AllotmentIdentifierType,
+  AllotmentStatus,
+  CheckAllotmentRequest,
+} from './allotment.types';
 import {
   decryptIdentifier,
   encryptPan,
@@ -328,9 +332,9 @@ describe('Allotment Scaling Improvements (Phases 1 & 2)', () => {
       expect(addedJobs).toHaveLength(2);
       expect(JSON.stringify(addedJobs[1].payload)).not.toContain('XYZAB5678C');
       expect(addedJobs[1].payload.encryptedIdentifier).toBeDefined();
-      expect(
-        decryptIdentifier(addedJobs[1].payload.encryptedIdentifier!),
-      ).toBe('XYZAB5678C');
+      expect(decryptIdentifier(addedJobs[1].payload.encryptedIdentifier!)).toBe(
+        'XYZAB5678C',
+      );
 
       await queueService.onModuleDestroy();
     });
@@ -614,25 +618,27 @@ describe('Allotment Scaling Improvements (Phases 1 & 2)', () => {
 
       jest
         .spyOn(global, 'fetch')
-        .mockImplementation((url: unknown, init?: RequestInit & { dispatcher?: unknown }) => {
-          dispatchers.push(init?.dispatcher);
-          const urlStr = String(url);
-          if (urlStr.includes('generateToken')) {
+        .mockImplementation(
+          (url: unknown, init?: RequestInit & { dispatcher?: unknown }) => {
+            dispatchers.push(init?.dispatcher);
+            const urlStr = String(url);
+            if (urlStr.includes('generateToken')) {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers({
+                  'set-cookie': 'ASP.NET_SessionId=sess123; path=/',
+                }),
+                json: async () => ({ d: '123456' }),
+              } as unknown as Response);
+            }
             return Promise.resolve({
               ok: true,
               status: 200,
-              headers: new Headers({
-                'set-cookie': 'ASP.NET_SessionId=sess123; path=/',
-              }),
-              json: async () => ({ d: '123456' }),
+              json: async () => ({ d: '<NewDataSet />' }),
             } as unknown as Response);
-          }
-          return Promise.resolve({
-            ok: true,
-            status: 200,
-            json: async () => ({ d: '<NewDataSet />' }),
-          } as unknown as Response);
-        });
+          },
+        );
 
       await mufg.checkAllotment({
         ipoId: 'ipo-mufg',
@@ -650,6 +656,154 @@ describe('Allotment Scaling Improvements (Phases 1 & 2)', () => {
       // On retry attempt 1, rotated proxy agent (or session token)
       const urlRetry = resolveStickyProxyUrl('item-sticky-1', 1);
       expect(urlRetry).toBeDefined();
+    });
+
+    it('routes company list discovery through sticky proxy and sets registrarIpoCode across MUFG, Maashitla, Skyline, and Purva', async () => {
+      process.env.ALLOTMENT_PROXY_URLS =
+        'http://user:pass@proxy-a:8080,http://user:pass@proxy-b:8080';
+
+      const mufg = new MufgIntimeRegistrarAdapter();
+      const maashitla = new MaashitlaRegistrarAdapter();
+      const skyline = new SkylineRegistrarAdapter();
+      const purva = new PurvaRegistrarAdapter();
+
+      const cases: Array<{
+        adapter: {
+          checkAllotment: (req: CheckAllotmentRequest) => Promise<unknown>;
+        };
+        expectedCode: string;
+        fetchMock: (
+          url: unknown,
+          init?: RequestInit & { dispatcher?: unknown },
+        ) => Promise<Response>;
+      }> = [
+        {
+          adapter: mufg,
+          expectedCode: '11975',
+          fetchMock: async (url) => {
+            const urlStr = String(url);
+            if (urlStr.includes('GetDetails')) {
+              return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  d: '<NewDataSet><Table><company_id>11975</company_id><companyname>Alpha Tech Limited</companyname></Table></NewDataSet>',
+                }),
+              } as unknown as Response;
+            }
+            if (urlStr.includes('generateToken')) {
+              return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ d: 'tok1' }),
+              } as unknown as Response;
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ d: '<NewDataSet />' }),
+            } as unknown as Response;
+          },
+        },
+        {
+          adapter: maashitla,
+          expectedCode: 'alpha-tech',
+          fetchMock: async (url) => {
+            const urlStr = String(url);
+            if (urlStr.includes('company-directory')) {
+              return {
+                ok: true,
+                status: 200,
+                json: async () => [
+                  { slug: 'alpha-tech', company_name: 'Alpha Tech Limited' },
+                ],
+              } as unknown as Response;
+            }
+            return { ok: false, status: 404 } as unknown as Response;
+          },
+        },
+        {
+          adapter: skyline,
+          expectedCode: 'SK-101',
+          fetchMock: async (url) => {
+            const urlStr = String(url);
+            if (urlStr.endsWith('/ipo.php')) {
+              return {
+                ok: true,
+                status: 200,
+                text: async () =>
+                  '<select name="company"><option value="SK-101">Alpha Tech Limited</option></select>',
+              } as unknown as Response;
+            }
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              text: async () => '<html>No record found</html>',
+            } as unknown as Response;
+          },
+        },
+        {
+          adapter: purva,
+          expectedCode: 'PV-202',
+          fetchMock: async (url, init) => {
+            const urlStr = String(url);
+            if (
+              urlStr.endsWith('/investor-service/ipo-query') &&
+              (!init?.method || init.method === 'GET')
+            ) {
+              return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                text: async () =>
+                  '<select name="company_id"><option value="PV-202">Alpha Tech Limited</option></select>',
+              } as unknown as Response;
+            }
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              text: async () => '<html>No record found</html>',
+            } as unknown as Response;
+          },
+        },
+      ];
+
+      for (const testCase of cases) {
+        const dispatchers: unknown[] = [];
+        const spy = jest
+          .spyOn(global, 'fetch')
+          .mockImplementation((url, init) => {
+            dispatchers.push(
+              (init as RequestInit & { dispatcher?: unknown })?.dispatcher,
+            );
+            return testCase.fetchMock(
+              url,
+              init as RequestInit & { dispatcher?: unknown },
+            );
+          });
+
+        const req: CheckAllotmentRequest = {
+          ipoId: 'ipo-alpha',
+          companyName: 'Alpha Tech Limited',
+          identifierType: AllotmentIdentifierType.PAN,
+          identifierValue: 'ABCDE1234F',
+          stickySessionId: 'alpha-sess-1',
+          retryAttempt: 0,
+        };
+
+        await testCase.adapter.checkAllotment(req);
+        spy.mockRestore();
+
+        expect(req.registrarIpoCode).toBe(testCase.expectedCode);
+        expect(dispatchers.length).toBeGreaterThanOrEqual(2);
+        for (const d of dispatchers) {
+          expect(d).toBeDefined();
+          expect(d).toBe(dispatchers[0]);
+        }
+      }
     });
   });
 

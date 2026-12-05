@@ -150,7 +150,9 @@ describe('AllotmentService & Resolver Integration', () => {
       enabled: true,
     });
 
-    const resolved1 = await resolver.resolveAdapter('522695d7-90ec-410b-8777-74b66f9abc17');
+    const resolved1 = await resolver.resolveAdapter(
+      '522695d7-90ec-410b-8777-74b66f9abc17',
+    );
     expect(resolved1).toBeDefined();
     expect(resolved1?.adapter.code).toBe('BIGSHARE');
     expect(resolved1?.adapter.name).toBe('Bigshare Services');
@@ -164,7 +166,9 @@ describe('AllotmentService & Resolver Integration', () => {
       enabled: true,
     });
 
-    const resolved2 = await resolver.resolveAdapter('7698d2f8-8e60-4ddf-a8c9-1895c16bd2b4');
+    const resolved2 = await resolver.resolveAdapter(
+      '7698d2f8-8e60-4ddf-a8c9-1895c16bd2b4',
+    );
     expect(resolved2).toBeDefined();
     expect(resolved2?.adapter.code).toBe('BIGSHARE');
     expect(resolved2?.adapter.name).toBe('Bigshare Services');
@@ -247,9 +251,13 @@ describe('AllotmentService & Resolver Integration', () => {
       source: { code: 'KFINTECH', sourceType: 'REGISTRAR' },
     });
 
-    jest.spyOn(global, 'fetch').mockImplementation(() =>
-      Promise.reject(new Error('ETIMEDOUT: Connection timed out to registrar')),
-    );
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(() =>
+        Promise.reject(
+          new Error('ETIMEDOUT: Connection timed out to registrar'),
+        ),
+      );
 
     const result = await service.checkAllotment({
       ipoId: 'ipo-uuid-err',
@@ -271,7 +279,8 @@ describe('AllotmentService & Resolver Integration', () => {
         allotmentConfig: { registrarIpoCode: '606' },
       });
 
-      const res = await service.checkIpoAllotmentAvailability('ipo-completed-1');
+      const res =
+        await service.checkIpoAllotmentAvailability('ipo-completed-1');
       expect(res.available).toBe(true);
       expect(res.status).toBe('ALLOTMENT_COMPLETED');
       expect(res.registrarCode).toBe('606');
@@ -282,7 +291,10 @@ describe('AllotmentService & Resolver Integration', () => {
         id: 'ipo-awaiting-1',
         status: 'ALLOTMENT_PENDING',
         allotmentResultAvailableAt: null,
-        company: { displayName: 'Acme India', legalName: 'Acme India Industries Limited' },
+        company: {
+          displayName: 'Acme India',
+          legalName: 'Acme India Industries Limited',
+        },
         allotmentConfig: { registrar: 'bigshare', registrarIpoCode: null },
       });
 
@@ -322,7 +334,10 @@ describe('AllotmentService & Resolver Integration', () => {
         id: 'ipo-awaiting-2',
         status: 'ALLOTMENT_PENDING',
         allotmentResultAvailableAt: null,
-        company: { displayName: 'Pending Co', legalName: 'Pending Company Limited' },
+        company: {
+          displayName: 'Pending Co',
+          legalName: 'Pending Company Limited',
+        },
         allotmentConfig: { registrar: 'bigshare', registrarIpoCode: null },
       });
 
@@ -2525,9 +2540,7 @@ describe('AllotmentService & Resolver Integration', () => {
           status: 'LISTED',
           registrarCode: '88356314970',
         });
-        expect(
-          prismaMock.ipoAllotmentConfig.upsert,
-        ).toHaveBeenCalledWith(
+        expect(prismaMock.ipoAllotmentConfig.upsert).toHaveBeenCalledWith(
           expect.objectContaining({
             where: { ipoId: '11111111-1111-4111-8111-111111111151' },
             update: expect.objectContaining({
@@ -2597,9 +2610,7 @@ describe('AllotmentService & Resolver Integration', () => {
           status: 'LISTED',
           registrarCode: '12345',
         });
-        expect(
-          prismaMock.ipoAllotmentConfig.upsert,
-        ).toHaveBeenCalledWith(
+        expect(prismaMock.ipoAllotmentConfig.upsert).toHaveBeenCalledWith(
           expect.objectContaining({
             where: { ipoId: '22222222-2222-4222-8222-222222222251' },
             update: expect.objectContaining({
@@ -2816,9 +2827,7 @@ describe('AllotmentService & Resolver Integration', () => {
           status: 'LISTED',
           registrarCode: '88356314970',
         });
-        expect(
-          prismaMock.ipoAllotmentConfig.upsert,
-        ).toHaveBeenCalledWith(
+        expect(prismaMock.ipoAllotmentConfig.upsert).toHaveBeenCalledWith(
           expect.objectContaining({
             where: { ipoId: '22222222-2222-4222-8222-222222222252' },
             update: expect.objectContaining({
@@ -2929,9 +2938,7 @@ describe('AllotmentService & Resolver Integration', () => {
           identifierValue: 'ABCDE1234F',
         });
         expect(kfinProbeSpy).toHaveBeenCalled();
-        expect(
-          await kfinProbeSpy.mock.results[0].value,
-        ).toBe('88356314970');
+        expect(await kfinProbeSpy.mock.results[0].value).toBe('88356314970');
       } finally {
         kfinProbeSpy.mockRestore();
         fetchSpyGateway.mockRestore();
@@ -2993,9 +3000,8 @@ describe('AllotmentService & Resolver Integration', () => {
       });
       const resolveSpyDisabled2 = jest.spyOn(resolver, 'resolveAdapter');
       try {
-        const res = await service.checkIpoAllotmentAvailability(
-          'ipo-disabled-probe',
-        );
+        const res =
+          await service.checkIpoAllotmentAvailability('ipo-disabled-probe');
         expect(res).toEqual({
           available: false,
           status: 'ALLOTMENT_PENDING',
@@ -3097,7 +3103,10 @@ describe('AllotmentService & Resolver Integration', () => {
         });
 
         const fetchSpyRejected = mockKfinBundleFetch([
-          { clientId: '88356314970', name: 'REJECTED STEP4 UNKNOWN CORP LIMITED' },
+          {
+            clientId: '88356314970',
+            name: 'REJECTED STEP4 UNKNOWN CORP LIMITED',
+          },
         ]);
         try {
           const res = await service.checkIpoAllotmentAvailability(
@@ -3116,7 +3125,9 @@ describe('AllotmentService & Resolver Integration', () => {
           expect(sourceFindUnique).not.toHaveBeenCalled();
           expect(identityUpsert).not.toHaveBeenCalled();
           expect(configUpsert).not.toHaveBeenCalled();
-          expect(prismaMock.ipoAllotmentConfig.updateMany).not.toHaveBeenCalled();
+          expect(
+            prismaMock.ipoAllotmentConfig.updateMany,
+          ).not.toHaveBeenCalled();
           expect(prismaMock.ipo.updateMany).not.toHaveBeenCalled();
         } finally {
           fetchSpyRejected.mockRestore();
@@ -3157,7 +3168,10 @@ describe('AllotmentService & Resolver Integration', () => {
         });
 
         const fetchSpyPreConflict = mockKfinBundleFetch([
-          { clientId: '88356314970', name: 'REJECTED STEP4 UNKNOWN CORP LIMITED' },
+          {
+            clientId: '88356314970',
+            name: 'REJECTED STEP4 UNKNOWN CORP LIMITED',
+          },
         ]);
         try {
           const res = await service.checkIpoAllotmentAvailability(
@@ -3179,7 +3193,9 @@ describe('AllotmentService & Resolver Integration', () => {
           expect(sourceFindUnique).not.toHaveBeenCalled();
           expect(identityUpsert).not.toHaveBeenCalled();
           expect(configUpsert).not.toHaveBeenCalled();
-          expect(prismaMock.ipoAllotmentConfig.updateMany).not.toHaveBeenCalled();
+          expect(
+            prismaMock.ipoAllotmentConfig.updateMany,
+          ).not.toHaveBeenCalled();
           expect(prismaMock.ipo.updateMany).not.toHaveBeenCalled();
         } finally {
           fetchSpyPreConflict.mockRestore();
@@ -3357,7 +3373,10 @@ describe('AllotmentService & Resolver Integration', () => {
         id: '77777777-7777-4777-8777-777777777701',
         status: 'ALLOTMENT_PENDING',
         allotmentResultAvailableAt: null,
-        company: { displayName: 'Probe Trigger Ltd', legalName: 'Probe Trigger Ltd' },
+        company: {
+          displayName: 'Probe Trigger Ltd',
+          legalName: 'Probe Trigger Ltd',
+        },
         allotmentConfig: {
           registrar: 'KFINTECH',
           registrarIpoCode: null,
@@ -3406,8 +3425,15 @@ describe('AllotmentService & Resolver Integration', () => {
           status: 'ALLOTMENT_PENDING',
           publicationStatus: 'PUBLISHED',
           allotmentResultAvailableAt: null,
-          company: { displayName: 'Not Live Ltd', legalName: 'Not Live Limited' },
-          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          company: {
+            displayName: 'Not Live Ltd',
+            legalName: 'Not Live Limited',
+          },
+          allotmentConfig: {
+            registrar: 'KFINTECH',
+            registrarIpoCode: null,
+            enabled: true,
+          },
           sourceIdentities: [],
           participants: [],
           lifecycleEvents: [],
@@ -3418,7 +3444,8 @@ describe('AllotmentService & Resolver Integration', () => {
           enabled: true,
         });
 
-        const resNotLive = await service.checkIpoAllotmentAvailability('ipo-probe-not-live');
+        const resNotLive =
+          await service.checkIpoAllotmentAvailability('ipo-probe-not-live');
         expect(resNotLive).toEqual({
           available: false,
           status: 'ALLOTMENT_PENDING',
@@ -3432,13 +3459,18 @@ describe('AllotmentService & Resolver Integration', () => {
           publicationStatus: 'DRAFT',
           allotmentResultAvailableAt: null,
           company: { displayName: 'Draft Ltd', legalName: 'Draft Limited' },
-          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          allotmentConfig: {
+            registrar: 'KFINTECH',
+            registrarIpoCode: null,
+            enabled: true,
+          },
           sourceIdentities: [],
           participants: [],
           lifecycleEvents: [],
         });
 
-        const resDraft = await service.checkIpoAllotmentAvailability('ipo-probe-draft');
+        const resDraft =
+          await service.checkIpoAllotmentAvailability('ipo-probe-draft');
         expect(resDraft).toEqual({
           available: false,
           status: 'ALLOTMENT_PENDING',
@@ -3453,13 +3485,18 @@ describe('AllotmentService & Resolver Integration', () => {
           publicationStatus: 'PUBLISHED',
           allotmentResultAvailableAt: null,
           company: { displayName: 'Open Ltd', legalName: 'Open Limited' },
-          allotmentConfig: { registrar: 'KFINTECH', registrarIpoCode: null, enabled: true },
+          allotmentConfig: {
+            registrar: 'KFINTECH',
+            registrarIpoCode: null,
+            enabled: true,
+          },
           sourceIdentities: [],
           participants: [],
           lifecycleEvents: [{ eventType: 'CLOSE', eventDate: futureClose }],
         });
 
-        const resOpen = await service.checkIpoAllotmentAvailability('ipo-probe-open');
+        const resOpen =
+          await service.checkIpoAllotmentAvailability('ipo-probe-open');
         expect(resOpen).toEqual({
           available: false,
           status: 'OPEN',
@@ -3471,11 +3508,77 @@ describe('AllotmentService & Resolver Integration', () => {
       }
     });
   });
+
+  it('55. should persist dynamically resolved Bigshare registrarIpoCode during checkAllotment', async () => {
+    prismaMock.ipo.findUnique.mockResolvedValueOnce({
+      id: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      status: 'ALLOTMENT_COMPLETED',
+      symbol: 'MATANGI',
+      allotmentResultAvailableAt: new Date('2026-12-04T16:21:58.563Z'),
+      company: {
+        displayName: 'Matangi Rubber Limited',
+        legalName: 'Matangi Rubber Limited',
+      },
+    });
+    prismaMock.ipoAllotmentConfig.findUnique.mockResolvedValueOnce({
+      id: 'cfg-matangi',
+      ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      registrar: 'bigshare',
+      registrarIpoCode: null,
+      enabled: true,
+    });
+
+    const persistSpy = jest
+      .spyOn(resolver, 'persistDiscoveredRegistrarIdentity')
+      .mockResolvedValueOnce(true);
+
+    jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/ipo_status.html')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => `
+              <select id="ddlCompany">
+                <option>--Select Company--</option>
+                <option value="9055">MATANGI RUBBER LIMITED</option>
+              </select>
+            `,
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            d: {
+              Status: 'NOTFOUND',
+              Message: 'No data found',
+            },
+          }),
+      } as unknown as Response);
+    });
+
+    try {
+      const result = await service.checkAllotment({
+        ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+      });
+
+      expect(result.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+      expect(persistSpy).toHaveBeenCalledWith(
+        '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+        'BIGSHARE',
+        '9055',
+      );
+    } finally {
+      persistSpy.mockRestore();
+    }
+  });
 });
 
-function moduleAdapterForTest(
-  service: AllotmentService,
-): KfinRegistrarAdapter {
+function moduleAdapterForTest(service: AllotmentService): KfinRegistrarAdapter {
   return (service as unknown as { kfinAdapter: KfinRegistrarAdapter })
     .kfinAdapter;
 }

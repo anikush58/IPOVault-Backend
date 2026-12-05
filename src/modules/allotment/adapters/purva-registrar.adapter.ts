@@ -73,13 +73,16 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
         return resolved;
       }
       companyCode = resolved;
+      request.registrarIpoCode = companyCode;
     }
 
     try {
       return await this.queryPurvaHtml(request, companyCode);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(`Purva Sharegistry fetch failure for ${masked}: ${msg}`);
+      this.logger.error(
+        `Purva Sharegistry fetch failure for ${masked}: ${msg}`,
+      );
 
       if (msg.includes('429')) {
         return this.createErrorResult(
@@ -108,7 +111,7 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       const forceRefresh = Boolean(
         request.requireLiveActiveList && !request.skipForceRefresh,
       );
-      const companies = await this.fetchCompanyList(forceRefresh);
+      const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
         return this.createErrorResult(
           request,
@@ -137,7 +140,10 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
   /**
    * Fetches and parses the list of active companies from Purva's IPO query portal.
    */
-  async fetchCompanyList(forceRefresh = false): Promise<PurvaCompanyOption[]> {
+  async fetchCompanyList(
+    forceRefresh = false,
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<PurvaCompanyOption[]> {
     const now = Date.now();
     if (!forceRefresh && this.cachedCompanies && this.cacheExpiry > now) {
       return this.cachedCompanies;
@@ -154,12 +160,12 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       }
     }
 
-    const baseUrl =
-      process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
+    const baseUrl = process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
     const response = await this.fetchWithRetry(
       `${baseUrl}/investor-service/ipo-query`,
       {
         method: 'GET',
+        dispatcher: this.createStickyDispatcher(request),
         headers: {
           Referer: `${baseUrl}/`,
         },
@@ -229,8 +235,7 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     companyCode: string,
   ): Promise<NormalizedAllotmentResult> {
-    const baseUrl =
-      process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
+    const baseUrl = process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
     const targetUrl = `${baseUrl}/investor-service/ipo-query`;
     // Pin a single sticky proxy IP across Step 1 (CSRF GET), Step 2 (POST), and Step 3 (PRG redirect GET)
     const dispatcher = this.createStickyDispatcher(request);
@@ -314,7 +319,8 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       searchResponse.status === 303 ||
       searchResponse.status === 307
     ) {
-      const redirectLocation = searchResponse.headers.get('location') || targetUrl;
+      const redirectLocation =
+        searchResponse.headers.get('location') || targetUrl;
       const fullRedirectUrl = redirectLocation.startsWith('http')
         ? redirectLocation
         : `${baseUrl}${redirectLocation.startsWith('/') ? '' : '/'}${redirectLocation}`;
@@ -330,7 +336,9 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
         const msgCookieMatch = postSetCookie.match(/messages=([^;]+)/);
         if (msgCookieMatch) {
           try {
-            const decoded = Buffer.from(msgCookieMatch[1], 'base64').toString('utf8');
+            const decoded = Buffer.from(msgCookieMatch[1], 'base64').toString(
+              'utf8',
+            );
             if (
               /no\s+record\s+found/i.test(decoded) ||
               /invalid/i.test(decoded) ||

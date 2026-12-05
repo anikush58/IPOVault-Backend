@@ -1,9 +1,13 @@
 import { AllotmentIdentifierType, AllotmentStatus } from '../allotment.types';
+import { clearStickyProxyCache } from './sticky-proxy.util';
 import { KfinRegistrarAdapter } from './kfin-registrar.adapter';
 import { MufgIntimeRegistrarAdapter } from './mufg-intime-registrar.adapter';
 import { PurvaRegistrarAdapter } from './purva-registrar.adapter';
 import { BigshareRegistrarAdapter } from './bigshare-registrar.adapter';
-import { RegistrarAdapterRegistry, normalizeRegistrarCode } from './registrar-adapter.registry';
+import {
+  RegistrarAdapterRegistry,
+  normalizeRegistrarCode,
+} from './registrar-adapter.registry';
 
 describe('KfinRegistrarAdapter Production Contract Tests', () => {
   let adapter: KfinRegistrarAdapter;
@@ -138,31 +142,38 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('9. should auto-resolve client_id from live public bundle for Rentomojo Limited -> 66907812020', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinHtml,
-        } as unknown as Response);
-      }
-      if (urlStr.includes('main.91b6fce3.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinBundle,
-        } as unknown as Response);
-      }
-      if (urlStr.includes('0uz601ms56.execute-api')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ All_Shares: 100, App_Shares: 100, Name: 'TEST USER' }],
-        } as unknown as Response);
-      }
-      return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
-    });
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('main.91b6fce3.js')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinBundle,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('0uz601ms56.execute-api')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              { All_Shares: 100, App_Shares: 100, Name: 'TEST USER' },
+            ],
+          } as unknown as Response);
+        }
+        return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
+      });
 
     const requestRentomojo = {
       ipoId: '11111111-1111-1111-1111-111111111111',
@@ -186,7 +197,10 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   it('10. should auto-resolve client_id for Prasol Chemicals Limited -> 75003530500', async () => {
     jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
       const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+      if (
+        urlStr.includes('ipostatus.kfintech.com') &&
+        !urlStr.includes('.js')
+      ) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -203,7 +217,9 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
       return Promise.resolve({
         ok: true,
         status: 200,
-        json: async () => [{ All_Shares: 0, App_Shares: 100, Name: 'TEST USER' }],
+        json: async () => [
+          { All_Shares: 0, App_Shares: 100, Name: 'TEST USER' },
+        ],
       } as unknown as Response);
     });
 
@@ -255,28 +271,35 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('11. should auto-resolve client_id for Dhoot Transmission Limited -> 94818267561', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('main.91b6fce3.js')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinBundle,
+          } as unknown as Response);
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
-          text: async () => sampleKfinHtml,
+          json: async () => [
+            { All_Shares: 50, App_Shares: 50, Name: 'TEST USER' },
+          ],
         } as unknown as Response);
-      }
-      if (urlStr.includes('main.91b6fce3.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinBundle,
-        } as unknown as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => [{ All_Shares: 50, App_Shares: 50, Name: 'TEST USER' }],
-      } as unknown as Response);
-    });
+      });
 
     const requestDhoot = {
       ipoId: '11111111-1111-1111-1111-111111111111',
@@ -297,28 +320,35 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('11b. should auto-resolve client_id for SBI Funds Management Limited with registrar typo MANAGMENT -> 89468061991', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('main.91b6fce3.js')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinBundle,
+          } as unknown as Response);
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
-          text: async () => sampleKfinHtml,
+          json: async () => [
+            { All_Shares: 100, App_Shares: 100, Name: 'TEST USER' },
+          ],
         } as unknown as Response);
-      }
-      if (urlStr.includes('main.91b6fce3.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinBundle,
-        } as unknown as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => [{ All_Shares: 100, App_Shares: 100, Name: 'TEST USER' }],
-      } as unknown as Response);
-    });
+      });
 
     const requestSbi = {
       ipoId: '11111111-1111-1111-1111-111111111111',
@@ -341,7 +371,10 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   it('12. should return NOT_YET_AVAILABLE when no match is found in live list', async () => {
     jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
       const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+      if (
+        urlStr.includes('ipostatus.kfintech.com') &&
+        !urlStr.includes('.js')
+      ) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -375,7 +408,10 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
 
     jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
       const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+      if (
+        urlStr.includes('ipostatus.kfintech.com') &&
+        !urlStr.includes('.js')
+      ) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -402,28 +438,35 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('14. should NEVER use backend UUID as registrarIpoCode and trigger resolution instead', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('main.91b6fce3.js')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinBundle,
+          } as unknown as Response);
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
-          text: async () => sampleKfinHtml,
+          json: async () => [
+            { All_Shares: 100, App_Shares: 100, Name: 'TEST USER' },
+          ],
         } as unknown as Response);
-      }
-      if (urlStr.includes('main.91b6fce3.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinBundle,
-        } as unknown as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => [{ All_Shares: 100, App_Shares: 100, Name: 'TEST USER' }],
-      } as unknown as Response);
-    });
+      });
 
     const requestWithUuidCode = {
       ipoId: '11111111-1111-1111-1111-111111111111',
@@ -447,7 +490,10 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   it('15. should handle KFin bundle parsing failure safely as SOURCE_RESPONSE_INVALID', async () => {
     jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
       const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+      if (
+        urlStr.includes('ipostatus.kfintech.com') &&
+        !urlStr.includes('.js')
+      ) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -493,28 +539,35 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('17. should reuse in-memory cached company list without re-fetching within TTL', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('main.91b6fce3.js')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => sampleKfinBundle,
+          } as unknown as Response);
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
-          text: async () => sampleKfinHtml,
+          json: async () => [
+            { All_Shares: 100, App_Shares: 100, Name: 'TEST USER' },
+          ],
         } as unknown as Response);
-      }
-      if (urlStr.includes('main.91b6fce3.js')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => sampleKfinBundle,
-        } as unknown as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => [{ All_Shares: 100, App_Shares: 100, Name: 'TEST USER' }],
-      } as unknown as Response);
-    });
+      });
 
     const requestRentomojo = {
       ipoId: '11111111-1111-1111-1111-111111111111',
@@ -536,44 +589,51 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
     const customHtml = `<!doctype html><html><head><script defer="defer" src="./static/js/2.48bc9281.chunk.js"></script></head><body><div id="root"></div></body></html>`;
     const customBundle = `var data = JSON.parse('[{"clientId":"37168935020","name":"SRIT INDIA LIMITED"}]');`;
 
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown, init?: RequestInit) => {
-      const urlStr = String(url);
-      if (urlStr.includes('ipostatus.kfintech.com') && !urlStr.includes('.js')) {
-        expect(init?.headers).toEqual(
-          expect.objectContaining({
-            'User-Agent': expect.stringContaining('Mozilla/5.0'),
-            Accept: '*/*',
-            Origin: 'https://ipostatus.kfintech.com',
-            Referer: 'https://ipostatus.kfintech.com/',
-          }),
-        );
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('ipostatus.kfintech.com') &&
+          !urlStr.includes('.js')
+        ) {
+          expect(init?.headers).toEqual(
+            expect.objectContaining({
+              'User-Agent': expect.stringContaining('Mozilla/5.0'),
+              Accept: '*/*',
+              Origin: 'https://ipostatus.kfintech.com',
+              Referer: 'https://ipostatus.kfintech.com/',
+            }),
+          );
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => customHtml,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('chunk.js')) {
+          expect(init?.headers).toEqual(
+            expect.objectContaining({
+              'User-Agent': expect.stringContaining('Mozilla/5.0'),
+              Accept: '*/*',
+              Origin: 'https://ipostatus.kfintech.com',
+              Referer: 'https://ipostatus.kfintech.com/',
+            }),
+          );
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => customBundle,
+          } as unknown as Response);
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
-          text: async () => customHtml,
+          json: async () => [
+            { All_Shares: 1200, App_Shares: 1200, Name: 'SRIT APPLICANT' },
+          ],
         } as unknown as Response);
-      }
-      if (urlStr.includes('chunk.js')) {
-        expect(init?.headers).toEqual(
-          expect.objectContaining({
-            'User-Agent': expect.stringContaining('Mozilla/5.0'),
-            Accept: '*/*',
-            Origin: 'https://ipostatus.kfintech.com',
-            Referer: 'https://ipostatus.kfintech.com/',
-          }),
-        );
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: async () => customBundle,
-        } as unknown as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => [{ All_Shares: 1200, App_Shares: 1200, Name: 'SRIT APPLICANT' }],
-      } as unknown as Response);
-    });
+      });
 
     const requestSritNoCode = {
       ipoId: '16ad8e62-1881-4c3b-b1f3-1ea2af818b6a',
@@ -622,41 +682,44 @@ describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('2. should execute 2-step flow: generateToken -> SearchOnPan with session cookie, configured registrarIpoCode, and uppercased PAN', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown, init?: RequestInit) => {
-      const urlStr = String(url);
-      if (urlStr.includes('generateToken')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          headers: new Headers({
-            'set-cookie': 'ASP.NET_SessionId=sess_test_12345; path=/; HttpOnly',
-          }),
-          json: async () => ({ d: 98765 }),
-        } as unknown as Response);
-      }
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const urlStr = String(url);
+        if (urlStr.includes('generateToken')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({
+              'set-cookie':
+                'ASP.NET_SessionId=sess_test_12345; path=/; HttpOnly',
+            }),
+            json: async () => ({ d: 98765 }),
+          } as unknown as Response);
+        }
 
-      if (urlStr.includes('SearchOnPan')) {
-        const body = JSON.parse(init?.body as string);
-        expect(body.clientid).toBe('11937');
-        expect(body.PAN).toBe('XYZAB5678C'); // Uppercased
-        expect(body.CHKVAL).toBe('1');
-        expect(body.IFSC).toBe('');
-        expect(body.token).toBeDefined();
+        if (urlStr.includes('SearchOnPan')) {
+          const body = JSON.parse(init?.body as string);
+          expect(body.clientid).toBe('11937');
+          expect(body.PAN).toBe('XYZAB5678C'); // Uppercased
+          expect(body.CHKVAL).toBe('1');
+          expect(body.IFSC).toBe('');
+          expect(body.token).toBeDefined();
 
-        const headers = init?.headers as Record<string, string>;
-        expect(headers['Cookie']).toBe('ASP.NET_SessionId=sess_test_12345');
+          const headers = init?.headers as Record<string, string>;
+          expect(headers['Cookie']).toBe('ASP.NET_SessionId=sess_test_12345');
 
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            d: '<NewDataSet><Table><id>11937</id><companyname>Manika Plastech Limited - IPO</companyname><ALLOT>0</ALLOT><SHARES>348</SHARES><offer_price>43</offer_price><name>PRIYA PATEL</name><app_no>APP999</app_no></Table></NewDataSet>',
-          }),
-        } as unknown as Response);
-      }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              d: '<NewDataSet><Table><id>11937</id><companyname>Manika Plastech Limited - IPO</companyname><ALLOT>0</ALLOT><SHARES>348</SHARES><offer_price>43</offer_price><name>PRIYA PATEL</name><app_no>APP999</app_no></Table></NewDataSet>',
+            }),
+          } as unknown as Response);
+        }
 
-      return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
-    });
+        return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
+      });
 
     const result = await adapter.checkAllotment(mockRequest);
     expect(result.status).toBe(AllotmentStatus.NOT_ALLOTTED);
@@ -715,41 +778,43 @@ describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('7. should NEVER use backend UUID as registrarIpoCode and trigger resolution instead', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
-      const urlStr = String(url);
-      if (urlStr.includes('GetDetails')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            d: '<NewDataSet><Table><company_id>11937</company_id><companyname>Manika Plastech Limited - IPO</companyname></Table></NewDataSet>',
-          }),
-        } as unknown as Response);
-      }
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown) => {
+        const urlStr = String(url);
+        if (urlStr.includes('GetDetails')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              d: '<NewDataSet><Table><company_id>11937</company_id><companyname>Manika Plastech Limited - IPO</companyname></Table></NewDataSet>',
+            }),
+          } as unknown as Response);
+        }
 
-      if (urlStr.includes('generateToken')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          headers: new Headers({
-            'set-cookie': 'ASP.NET_SessionId=sess_uuid_test; path=/',
-          }),
-          json: async () => ({ d: 11223 }),
-        } as unknown as Response);
-      }
+        if (urlStr.includes('generateToken')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({
+              'set-cookie': 'ASP.NET_SessionId=sess_uuid_test; path=/',
+            }),
+            json: async () => ({ d: 11223 }),
+          } as unknown as Response);
+        }
 
-      if (urlStr.includes('SearchOnPan')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            d: '<NewDataSet><Table><id>11937</id><companyname>Manika Plastech Limited - IPO</companyname><ALLOT>348</ALLOT><SHARES>348</SHARES><name>PRIYA PATEL</name></Table></NewDataSet>',
-          }),
-        } as unknown as Response);
-      }
+        if (urlStr.includes('SearchOnPan')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              d: '<NewDataSet><Table><id>11937</id><companyname>Manika Plastech Limited - IPO</companyname><ALLOT>348</ALLOT><SHARES>348</SHARES><name>PRIYA PATEL</name></Table></NewDataSet>',
+            }),
+          } as unknown as Response);
+        }
 
-      return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
-    });
+        return Promise.reject(new Error(`Unexpected URL ${urlStr}`));
+      });
 
     const requestWithUuidCode = {
       ipoId: '22222222-2222-2222-2222-222222222222',
@@ -1134,9 +1199,9 @@ describe('PurvaRegistrarAdapter Contract & Registry Tests', () => {
     expect(normalizeRegistrarCode('Purva Sharegistry India Pvt Ltd')).toBe(
       'PURVA',
     );
-    expect(
-      normalizeRegistrarCode('PURVA SHAREGISTRY (INDIA) PVT. LTD.'),
-    ).toBe('PURVA');
+    expect(normalizeRegistrarCode('PURVA SHAREGISTRY (INDIA) PVT. LTD.')).toBe(
+      'PURVA',
+    );
     expect(normalizeRegistrarCode('PurvaShare')).toBe('PURVA');
   });
 
@@ -1222,9 +1287,17 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
   };
 
   beforeEach(() => {
+    jest.restoreAllMocks();
     adapter = new BigshareRegistrarAdapter();
     registry = new RegistrarAdapterRegistry();
     registry.register(adapter);
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await clearStickyProxyCache();
+    delete process.env.ALLOTMENT_PROXY_URLS;
+    delete process.env.ALLOTMENT_PROXY_URL;
   });
 
   it('1. should declare correct metadata and identifier support', () => {
@@ -1241,8 +1314,12 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
 
   it('2. should correctly normalize Bigshare aliases', () => {
     expect(normalizeRegistrarCode('BIGSHARE')).toBe('BIGSHARE');
-    expect(normalizeRegistrarCode('bigshare services private limited')).toBe('BIGSHARE');
-    expect(normalizeRegistrarCode('Bigshare Services Pvt Ltd')).toBe('BIGSHARE');
+    expect(normalizeRegistrarCode('bigshare services private limited')).toBe(
+      'BIGSHARE',
+    );
+    expect(normalizeRegistrarCode('Bigshare Services Pvt Ltd')).toBe(
+      'BIGSHARE',
+    );
     expect(normalizeRegistrarCode('BIG_SHARE')).toBe('BIGSHARE');
   });
 
@@ -1318,7 +1395,10 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
       </select>
     `;
 
-    const options = adapter.parseCompanyOptions(html, 'https://ipo1.bigshareonline.com');
+    const options = adapter.parseCompanyOptions(
+      html,
+      'https://ipo1.bigshareonline.com',
+    );
     expect(options).toHaveLength(2);
     expect(options[0]).toEqual({
       code: '9050',
@@ -1357,7 +1437,11 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
         Message: 'Too many attempts from this connection',
       },
     });
-    const resRate = adapter.parseAllotmentResult(rateLimitJson, mockRequest, new Date());
+    const resRate = adapter.parseAllotmentResult(
+      rateLimitJson,
+      mockRequest,
+      new Date(),
+    );
     expect(resRate.status).toBe(AllotmentStatus.RATE_LIMITED);
 
     const warmingJson = JSON.stringify({
@@ -1366,7 +1450,125 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
         Message: 'The service is busy right now',
       },
     });
-    const resWarm = adapter.parseAllotmentResult(warmingJson, mockRequest, new Date());
+    const resWarm = adapter.parseAllotmentResult(
+      warmingJson,
+      mockRequest,
+      new Date(),
+    );
     expect(resWarm.status).toBe(AllotmentStatus.SOURCE_UNAVAILABLE);
+  });
+
+  it('9. should route fetchCompanyList through sticky proxy dispatcher when configured and resolve Matangi Rubber', async () => {
+    process.env.ALLOTMENT_PROXY_URLS =
+      'http://user:pass@proxy-a:8080,http://user:pass@proxy-b:8080';
+
+    const dispatchers: unknown[] = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(
+        (url: unknown, init?: RequestInit & { dispatcher?: unknown }) => {
+          dispatchers.push(init?.dispatcher);
+          const urlStr = String(url);
+          if (urlStr.endsWith('/ipo_status.html')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              text: async () => `
+              <select id="ddlCompany">
+                <option>--Select Company--</option>
+                <option value="9055">MATANGI RUBBER LIMITED</option>
+              </select>
+            `,
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                d: {
+                  Status: 'NOTFOUND',
+                  Message: 'No data found',
+                },
+              }),
+          } as unknown as Response);
+        },
+      );
+
+    const req = {
+      ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      companyName: 'Matangi Rubber Limited',
+      companyLegalName: 'Matangi Rubber Limited',
+      symbol: 'MATANGI',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+      stickySessionId: 'matangi-sess-1',
+      retryAttempt: 0,
+    };
+
+    const res = await adapter.checkAllotment(req);
+    expect(res.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+    expect(req).toHaveProperty('registrarIpoCode', '9055');
+    expect(dispatchers.length).toBeGreaterThanOrEqual(2);
+    expect(dispatchers[0]).toBeDefined();
+    expect(dispatchers[dispatchers.length - 1]).toBe(dispatchers[0]);
+  });
+
+  it('10. should surface SOURCE_UNAVAILABLE (403) and RATE_LIMITED (429) when Bigshare company list servers fail instead of REGISTRAR_UNRESOLVED', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () => '<html><body>403 Forbidden</body></html>',
+    } as unknown as Response);
+
+    const res403 = await adapter.resolveRegistrarIpoCode({
+      ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      companyName: 'Matangi Rubber Limited',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+      requireLiveActiveList: true,
+    });
+    expect(typeof res403).toBe('object');
+    if (typeof res403 !== 'string') {
+      expect(res403.status).toBe(AllotmentStatus.SOURCE_UNAVAILABLE);
+      expect(res403.errorMessage).toContain('403');
+    }
+
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 429,
+      text: async () => 'Too Many Requests',
+    } as unknown as Response);
+
+    const res429 = await adapter.resolveRegistrarIpoCode({
+      ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      companyName: 'Matangi Rubber Limited',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+      requireLiveActiveList: true,
+    });
+    expect(typeof res429).toBe('object');
+    if (typeof res429 !== 'string') {
+      expect(res429.status).toBe(AllotmentStatus.RATE_LIMITED);
+    }
+  });
+
+  it('11. should return SOURCE_UNAVAILABLE on HTTP 403 from FetchIpodetails and SOURCE_RESPONSE_INVALID on HTML error pages', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => '<html><body>403 Forbidden</body></html>',
+    } as unknown as Response);
+
+    const res403 = await adapter.checkAllotment(mockRequest);
+    expect(res403.status).toBe(AllotmentStatus.SOURCE_UNAVAILABLE);
+    expect(res403.errorMessage).toContain('403');
+
+    const resHtml = adapter.parseAllotmentResult(
+      '<!DOCTYPE html><html><head><title>Access Denied</title></head><body>Cloudflare block</body></html>',
+      mockRequest,
+      new Date(),
+    );
+    expect(resHtml.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
   });
 });

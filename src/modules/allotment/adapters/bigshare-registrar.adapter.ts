@@ -91,6 +91,7 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         return resolved;
       }
       companyCode = resolved;
+      request.registrarIpoCode = companyCode;
     }
 
     // Look up known server for this company if available in cache
@@ -134,7 +135,7 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       const forceRefresh = Boolean(
         request.requireLiveActiveList && !request.skipForceRefresh,
       );
-      const companies = await this.fetchCompanyList(forceRefresh);
+      const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
         return this.createErrorResult(
           request,
@@ -152,6 +153,13 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('429')) {
+        return this.createErrorResult(
+          request,
+          AllotmentStatus.RATE_LIMITED,
+          `Bigshare company list rate limited: ${msg}`,
+        );
+      }
       return this.createErrorResult(
         request,
         AllotmentStatus.SOURCE_UNAVAILABLE,
@@ -163,16 +171,19 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
   /**
    * Fetches and parses active company lists and detects CAPTCHA state across Bigshare server pool.
    */
-  async fetchCompanyList(forceRefresh = false): Promise<BigshareCompanyOption[]> {
+  async fetchCompanyList(
+    forceRefresh = false,
+    request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
+  ): Promise<BigshareCompanyOption[]> {
     const now = Date.now();
     if (!forceRefresh && this.cachedCompanies && this.cacheExpiry > now) {
       return this.cachedCompanies;
     }
 
     if (!forceRefresh && this.redisService?.isAvailable()) {
-      const redisCached = await this.redisService.getJson<BigshareCompanyOption[]>(
-        BIGSHARE_REDIS_COMPANY_LIST_KEY,
-      );
+      const redisCached = await this.redisService.getJson<
+        BigshareCompanyOption[]
+      >(BIGSHARE_REDIS_COMPANY_LIST_KEY);
       if (Array.isArray(redisCached) && redisCached.length > 0) {
         this.cachedCompanies = redisCached;
         this.cacheExpiry = now + BIGSHARE_COMPANY_LIST_TTL_MS;
@@ -191,13 +202,20 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       : DEFAULT_BIGSHARE_SERVERS;
 
     const allOptionsMap = new Map<string, BigshareCompanyOption>();
+    let hadSuccessfulResponse = false;
+    let sawRateLimit = false;
+    let lastHttpStatus: number | undefined;
+    let lastError: Error | undefined;
 
     for (const server of servers) {
       try {
+        const dispatcher = this.createStickyDispatcher(request);
+
         const response = await this.fetchWithRetry(
           `${server}/ipo_status.html`,
           {
             method: 'GET',
+            dispatcher,
             timeoutMs: 6000,
             maxRetries: 1,
             headers: {
@@ -205,35 +223,61 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
               Accept:
                 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              Referer: `${server}/`,
             },
           },
         );
 
-        if (response.ok) {
-          const html = await response.text();
-          const hasCaptcha =
-            /<img[^>]+(?:captcha|CaptchaImage)[^>]*>/i.test(html) ||
-            /<input[^>]+(?:name|id)=["'](?:captcha|txtCaptcha)["']/i.test(html) ||
-            /CAPTCHA_DETECTED/i.test(html);
+        if (!response.ok) {
+          lastHttpStatus = response.status;
+          if (response.status === 429) {
+            sawRateLimit = true;
+          }
+          this.logger.warn(
+            `Bigshare server ${server} returned HTTP ${response.status} for company list`,
+          );
+          continue;
+        }
 
-          this.serverCaptchaMap.set(server, hasCaptcha);
+        hadSuccessfulResponse = true;
+        const html = await response.text();
+        const hasCaptcha =
+          /<img[^>]+(?:captcha|CaptchaImage)[^>]*>/i.test(html) ||
+          /<input[^>]+(?:name|id)=["'](?:captcha|txtCaptcha)["']/i.test(html) ||
+          /CAPTCHA_DETECTED/i.test(html);
 
-          const options = this.parseCompanyOptions(html, server);
-          for (const opt of options) {
-            opt.captchaDetected = hasCaptcha;
-            if (!allOptionsMap.has(opt.code)) {
-              allOptionsMap.set(opt.code, opt);
-            }
+        this.serverCaptchaMap.set(server, hasCaptcha);
+
+        const options = this.parseCompanyOptions(html, server);
+        for (const opt of options) {
+          opt.captchaDetected = hasCaptcha;
+          if (!allOptionsMap.has(opt.code)) {
+            allOptionsMap.set(opt.code, opt);
           }
         }
       } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
         this.logger.warn(
-          `Failed to fetch company list from Bigshare server ${server}: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to fetch company list from Bigshare server ${server}: ${lastError.message}`,
         );
       }
     }
 
     const companies = Array.from(allOptionsMap.values());
+
+    if (!hadSuccessfulResponse && companies.length === 0) {
+      if (sawRateLimit) {
+        throw new Error('Bigshare company list returned HTTP 429 rate limit');
+      }
+      if (lastHttpStatus !== undefined) {
+        throw new Error(
+          `Bigshare company list servers returned HTTP ${lastHttpStatus}`,
+        );
+      }
+      if (lastError) {
+        throw lastError;
+      }
+    }
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
@@ -250,11 +294,15 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     return companies;
   }
 
-  parseCompanyOptions(html: string, serverUrl?: string): BigshareCompanyOption[] {
+  parseCompanyOptions(
+    html: string,
+    serverUrl?: string,
+  ): BigshareCompanyOption[] {
     const options: BigshareCompanyOption[] = [];
     const selectMatch =
-      html.match(/<select[^>]+(?:id|name)=["'](?:Company|ddlCompany|company_id)["'][\s\S]*?<\/select>/i) ||
-      html.match(/<select[\s\S]*?<\/select>/i);
+      html.match(
+        /<select[^>]+(?:id|name)=["'](?:Company|ddlCompany|company_id)["'][\s\S]*?<\/select>/i,
+      ) || html.match(/<select[\s\S]*?<\/select>/i);
     if (!selectMatch) return options;
 
     const regex = /<option\s+value=["']([^"']*)["'][^>]*>([^<]+)<\/option>/gi;
@@ -339,6 +387,18 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       },
       body: JSON.stringify(payload),
     });
+
+    if (postResponse.status === 429) {
+      return this.createErrorResult(
+        request,
+        AllotmentStatus.RATE_LIMITED,
+        'Bigshare rate limit encountered',
+      );
+    }
+
+    if (!postResponse.ok) {
+      throw new Error(`Bigshare lookup returned HTTP ${postResponse.status}`);
+    }
 
     const resultText = await postResponse.text();
     return this.parseAllotmentResult(resultText, request, checkedAt);
@@ -563,7 +623,9 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     const allottedMatch = text.match(
       /(?:allotted|allotment\s*shares?|no\s*of\s*shares\s*allotted)[:\s]+([0-9]+)/i,
     );
-    const appliedMatch = text.match(/(?:applied|shares\s*applied)[:\s]+([0-9]+)/i);
+    const appliedMatch = text.match(
+      /(?:applied|shares\s*applied)[:\s]+([0-9]+)/i,
+    );
 
     const sharesAllotted = allottedMatch ? parseInt(allottedMatch[1], 10) : 0;
     const sharesApplied = appliedMatch ? parseInt(appliedMatch[1], 10) : 0;
@@ -585,6 +647,15 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         checkedAt,
         sharesAllotted: 0,
         sharesApplied,
+      };
+    }
+
+    if (/<(!doctype|html|head|body)\b/i.test(text)) {
+      return {
+        status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: 'Unexpected HTML response from Bigshare portal',
       };
     }
 
