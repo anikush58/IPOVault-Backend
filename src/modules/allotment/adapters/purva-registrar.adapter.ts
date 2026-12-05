@@ -108,8 +108,10 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult> {
     const checkedAt = new Date();
     try {
-      const forceRefresh = Boolean(
-        request.requireLiveActiveList && !request.skipForceRefresh,
+      const forceRefresh = this.getEffectiveForceRefresh(
+        Boolean(request.requireLiveActiveList && !request.skipForceRefresh),
+        Boolean(this.cachedCompanies && this.cachedCompanies.length > 0),
+        request.skipForceRefresh === false,
       );
       const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
@@ -214,7 +216,8 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + PURVA_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = Date.now() + PURVA_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.markLiveCompanyListFetched();
       if (this.redisService?.isAvailable()) {
         void this.redisService.setJson(
           PURVA_REDIS_COMPANY_LIST_KEY,
@@ -428,15 +431,33 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
             const decoded = Buffer.from(msgCookieMatch[1], 'base64').toString(
               'utf8',
             );
+            const classified = this.classifyAllotmentTextStatus(decoded);
+            if (classified) {
+              return {
+                status: classified,
+                sourceCode: this.code,
+                checkedAt,
+                errorMessage: decoded,
+              };
+            }
             if (
               /no\s+record\s+found/i.test(decoded) ||
-              /invalid/i.test(decoded) ||
-              /error/i.test(decoded)
+              /no\s+data\s+found/i.test(decoded) ||
+              /record\s+not\s+found/i.test(decoded) ||
+              /invalid\s+(?:pan|application|dp)/i.test(decoded)
             ) {
               return {
                 status: AllotmentStatus.APPLICATION_NOT_FOUND,
                 sourceCode: this.code,
                 checkedAt,
+              };
+            }
+            if (/invalid/i.test(decoded) || /error/i.test(decoded)) {
+              return {
+                status: AllotmentStatus.TEMPORARY_ERROR,
+                sourceCode: this.code,
+                checkedAt,
+                errorMessage: decoded,
               };
             }
           } catch {
@@ -497,12 +518,30 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
     html: string,
     checkedAt: Date,
   ): NormalizedAllotmentResult {
+    const precheckStatus = this.classifyAllotmentTextStatus(html);
+    if (precheckStatus) {
+      return {
+        status: precheckStatus,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: `Purva portal returned ${precheckStatus}`,
+      };
+    }
+
+    if (/error\s+processing\s+your\s+request/i.test(html)) {
+      return {
+        status: AllotmentStatus.TEMPORARY_ERROR,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: 'Purva portal error processing request',
+      };
+    }
+
     // Check for explicit "No record found" or invalid application markers
     if (
       /no\s+record\s+found/i.test(html) ||
       /no\s+data\s+found/i.test(html) ||
-      /record\s+not\s+found/i.test(html) ||
-      /error\s+processing\s+your\s+request/i.test(html)
+      /record\s+not\s+found/i.test(html)
     ) {
       return {
         status: AllotmentStatus.APPLICATION_NOT_FOUND,

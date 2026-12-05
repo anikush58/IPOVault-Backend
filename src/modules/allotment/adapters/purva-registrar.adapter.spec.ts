@@ -323,5 +323,53 @@ describe('PurvaRegistrarAdapter Production Contract Tests', () => {
         'https://www.purvashare.com/investor-service/ipo-query',
       ]);
     });
+
+    it('classifies pre-declaration HTML, error processing messages, and base64 CSRF/awaiting cookies without false APPLICATION_NOT_FOUND', async () => {
+      const notDeclared = adapter.parseAllotmentResultHtml(
+        '<div class="notice">Result is not yet declared.</div>',
+        new Date(),
+      );
+      expect(notDeclared.status).toBe(AllotmentStatus.NOT_YET_AVAILABLE);
+
+      const errorProc = adapter.parseAllotmentResultHtml(
+        '<div class="notice">Error processing your request.</div>',
+        new Date(),
+      );
+      expect(errorProc.status).toBe(AllotmentStatus.TEMPORARY_ERROR);
+
+      const csrfCookie = Buffer.from('Invalid CSRF verification failed').toString(
+        'base64',
+      );
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () =>
+            '<input type="hidden" name="csrfmiddlewaretoken" value="tok" />',
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: '/investor-service/ipo-query',
+            'set-cookie': `messages=${csrfCookie}; Path=/`,
+          }),
+          text: async () => '',
+        } as unknown as Response);
+
+      try {
+        const cookieRes = await adapter.checkAllotment({
+          ipoId: 'purva-cookie-csrf',
+          registrarIpoCode: '79',
+          identifierType: AllotmentIdentifierType.PAN,
+          identifierValue: 'ABCDE1234F',
+        });
+        expect(cookieRes.status).toBe(AllotmentStatus.TEMPORARY_ERROR);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
   });
 });

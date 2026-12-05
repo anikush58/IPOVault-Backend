@@ -20,6 +20,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { RedisService } from '../../redis/redis.service';
 import {
   inspectStoredRegistrarMetadata,
+  normalizeKnownRegistrarCode,
   persistRegistrarCode,
   reconcileStoredRegistrarMetadata,
   RegistrarMetadataIpoRecord,
@@ -313,6 +314,7 @@ export class IpoTimelineSchedulerService
     };
     const todayStr = getNowInIST(now).dateStr;
     let liveUnmappedProbeExecutedInTick = false;
+    const refreshedRegistrarsInTick = new Set<string>();
 
     const ipos = await this.prisma.ipo.findMany({
       where: {
@@ -534,8 +536,16 @@ export class IpoTimelineSchedulerService
 
       // =========================================================================
       // 4. CLOSED -> ALLOTMENT_PENDING / ALLOTMENT_AWAITED (at allotment date 12:00 AM / 00:00:00 IST)
+      // Also advance OPEN / CLOSING_TODAY IPOs lacking a CLOSE date once BASIS_OF_ALLOTMENT arrives.
       // =========================================================================
-      if (currentStatus === IpoStatus.CLOSED) {
+      const canTransitionToAllotmentPending =
+        currentStatus === IpoStatus.CLOSED ||
+        (!closeDateStr &&
+          Boolean(allotmentDateStr) &&
+          (currentStatus === IpoStatus.OPEN ||
+            currentStatus === IpoStatus.CLOSING_TODAY));
+
+      if (canTransitionToAllotmentPending) {
         let awaitedThreshold: Date | null = null;
         if (allotmentDateStr) {
           awaitedThreshold = createISTDateTime(allotmentDateStr, 0, 0, 0);
@@ -547,10 +557,14 @@ export class IpoTimelineSchedulerService
         }
 
         if (awaitedThreshold && now >= awaitedThreshold) {
+          const prevStatus = currentStatus;
           const updated = await this.prisma.ipo.updateMany({
             where: {
               id: ipo.id,
-              status: IpoStatus.CLOSED,
+              status:
+                prevStatus === IpoStatus.CLOSED
+                  ? IpoStatus.CLOSED
+                  : { in: [IpoStatus.OPEN, IpoStatus.CLOSING_TODAY] },
             },
             data: { status: IpoStatus.ALLOTMENT_PENDING },
           });
@@ -558,11 +572,11 @@ export class IpoTimelineSchedulerService
             currentStatus = IpoStatus.ALLOTMENT_PENDING;
             summary.allotmentAwaitedCount += updated.count;
             this.logger.log(
-              `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) CLOSED -> ALLOTMENT_PENDING (Allotment Awaited)`,
+              `[Timeline] Transitioned IPO '${ipo.company.displayName}' (${ipo.id}) ${prevStatus} -> ALLOTMENT_PENDING (Allotment Awaited)`,
             );
             await recordStatusChangeAudit(this.prisma, {
               ipoId: ipo.id,
-              fromStatus: IpoStatus.CLOSED,
+              fromStatus: prevStatus,
               toStatus: IpoStatus.ALLOTMENT_PENDING,
               sourceReference: 'scheduler:ipo-timeline:allotment-awaited',
               detectedAt: now,
@@ -645,25 +659,38 @@ export class IpoTimelineSchedulerService
           if (elapsed >= throttleMs || lastPoll === 0) {
             this.lastAllotmentPollingAt.set(ipo.id, now.getTime());
 
-            const hasKnownRegistrar = Boolean(
+            const rawRegistrarHint =
               ipo.allotmentConfig?.registrar ||
-                ipo.participants?.some(
-                  (p) => p.role === ParticipantRole.REGISTRAR,
-                ) ||
-                ipo.sourceIdentities?.some(
-                  (s) => s.source?.sourceType === 'REGISTRAR',
-                ),
-            );
-            const skipForceRefresh =
-              !hasKnownRegistrar && liveUnmappedProbeExecutedInTick;
-            if (!hasKnownRegistrar && !liveUnmappedProbeExecutedInTick) {
+              ipo.sourceIdentities?.find(
+                (s) => s.source?.sourceType === 'REGISTRAR',
+              )?.source?.code ||
+              ipo.participants?.find(
+                (p) => p.role === ParticipantRole.REGISTRAR,
+              )?.name ||
+              '';
+            const knownRegistrarKey = rawRegistrarHint
+              ? normalizeKnownRegistrarCode(rawRegistrarHint, this.registry) ||
+                rawRegistrarHint.trim().toUpperCase()
+              : '';
+            const hasKnownRegistrar = Boolean(knownRegistrarKey);
+            const skipForceRefresh = hasKnownRegistrar
+              ? refreshedRegistrarsInTick.has(knownRegistrarKey)
+              : liveUnmappedProbeExecutedInTick;
+            if (hasKnownRegistrar) {
+              refreshedRegistrarsInTick.add(knownRegistrarKey);
+            } else if (!liveUnmappedProbeExecutedInTick) {
               liveUnmappedProbeExecutedInTick = true;
             }
 
             const checkDetail =
               await this.checkAllotmentAvailabilityDetailed(ipo, {
-                skipForceRefresh,
+                ...(skipForceRefresh ? { skipForceRefresh: true } : {}),
               });
+            if (checkDetail.adapterCode) {
+              refreshedRegistrarsInTick.add(
+                checkDetail.adapterCode.trim().toUpperCase(),
+              );
+            }
             this.lastAllotmentCheckReason.set(ipo.id, checkDetail.reason);
 
             if (checkDetail.confirmed) {
@@ -919,6 +946,9 @@ export class IpoTimelineSchedulerService
               if (backfilled?.count > 0) {
                 this.logger.log(
                   `[Timeline Allotment Check] Backfilled allotmentResultAvailableAt for ${currentStatus} IPO '${ipo.company.displayName}' (${ipo.id}) on registrar '${checkDetail.adapterCode || 'UNKNOWN'}' (code: '${checkDetail.discoveredCode}')`,
+                );
+                void this.triggerAutomaticUserAllotmentChecks(ipo.id).catch(
+                  () => {},
                 );
               }
             }
@@ -1543,13 +1573,6 @@ export class IpoTimelineSchedulerService
           : null;
 
       if (discoveredCode) {
-        await this.persistDiscoveredCode(
-          ipo,
-          adapter.code,
-          discoveredCode,
-          storedMetadata,
-        );
-
         // Run single canary check via adapter.checkAllotment() with dummy PAN
         if (typeof adapter.checkAllotment === 'function') {
           const canaryRequest: CheckAllotmentRequest = {
@@ -1597,6 +1620,12 @@ export class IpoTimelineSchedulerService
             canaryResult.status === AllotmentStatus.PARTIALLY_ALLOTTED ||
             canaryResult.status === AllotmentStatus.NOT_ALLOTTED
           ) {
+            await this.persistDiscoveredCode(
+              ipo,
+              adapter.code,
+              discoveredCode,
+              storedMetadata,
+            );
             return {
               confirmed: true,
               reason: 'confirmed',
@@ -1606,6 +1635,12 @@ export class IpoTimelineSchedulerService
           }
 
           if (canaryResult.status === AllotmentStatus.NOT_YET_AVAILABLE) {
+            await this.persistDiscoveredCode(
+              ipo,
+              adapter.code,
+              discoveredCode,
+              storedMetadata,
+            );
             this.logger.log(
               `[Timeline Allotment Check] IPO '${ipo.company.displayName}' (${ipo.id}) present in ${adapter.code} dropdown (code: '${discoveredCode}') but allotment is not live yet (canary returned NOT_YET_AVAILABLE)`,
             );
@@ -1631,6 +1666,12 @@ export class IpoTimelineSchedulerService
           };
         }
 
+        await this.persistDiscoveredCode(
+          ipo,
+          adapter.code,
+          discoveredCode,
+          storedMetadata,
+        );
         return {
           confirmed: true,
           reason: 'confirmed',

@@ -91,6 +91,9 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
 
         if (
           response.ok ||
+          (restOptions.redirect === 'manual' &&
+            response.status >= 300 &&
+            response.status < 400) ||
           response.status === 404 ||
           response.status === 429 ||
           response.status === 403
@@ -224,6 +227,90 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
         : fallback;
     }
     return fallback;
+  }
+
+  private lastLiveCompanyListFetchedAt = 0;
+
+  protected static readonly DEFAULT_LIVE_REFRESH_COOLDOWN_MS = 60_000;
+
+  /**
+   * Returns true only when a forced live company-list refresh was requested AND
+   * either we have no cached list yet or the per-adapter cooldown has elapsed.
+   */
+  protected getEffectiveForceRefresh(
+    requestedForceRefresh?: boolean,
+    hasCachedData = false,
+    bypassCooldown = false,
+    cooldownMs: number = BaseRegistrarAdapter.DEFAULT_LIVE_REFRESH_COOLDOWN_MS,
+  ): boolean {
+    if (!requestedForceRefresh) {
+      return false;
+    }
+    if (bypassCooldown || !hasCachedData || this.lastLiveCompanyListFetchedAt <= 0) {
+      return true;
+    }
+    const elapsed = Date.now() - this.lastLiveCompanyListFetchedAt;
+    return elapsed < 0 || elapsed >= cooldownMs;
+  }
+
+  /**
+   * Records that this adapter just completed a live company-list fetch so
+   * consecutive per-IPO probes within the same tick reuse the fresh list.
+   */
+  protected markLiveCompanyListFetched(): void {
+    this.lastLiveCompanyListFetchedAt = Date.now();
+  }
+
+  /**
+   * Classifies pre-declaration, captcha, and transient portal messages before
+   * adapters fall back to APPLICATION_NOT_FOUND during canary probes.
+   */
+  protected classifyAllotmentTextStatus(
+    rawText?: string | null,
+  ): AllotmentStatus | null {
+    if (!rawText) {
+      return null;
+    }
+    const normalized = rawText
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) {
+      return null;
+    }
+
+    if (
+      /\bnot\s+(?:yet\s+)?(?:declared|finali[sz]ed|published|uploaded|released|announced)\b/i.test(
+        normalized,
+      ) ||
+      /\b(?:allotment|result|results|basis\s+of\s+allotment|status)\s+(?:is\s+|are\s+)?not\s+(?:yet\s+)?available\b/i.test(
+        normalized,
+      ) ||
+      /\b(?:not\s+yet\s+available|yet\s+to\s+be\s+(?:declared|finali[sz]ed|published|uploaded|released|announced)|(?:allotment|basis\s+of\s+allotment)\s+(?:is\s+)?(?:under|in)\s+process|(?:allotment|result|results)\s+(?:is\s+|are\s+)?awaited|allotment\s+not\s+live|coming\s+soon)\b/i.test(
+        normalized,
+      )
+    ) {
+      return AllotmentStatus.NOT_YET_AVAILABLE;
+    }
+
+    if (
+      /\b(?:captcha_detected|invalid\s+captcha|captcha\s+(?:failed|incorrect|mismatch)|enter\s+(?:the\s+)?captcha)\b/i.test(
+        normalized,
+      )
+    ) {
+      return AllotmentStatus.CAPTCHA_REQUIRED;
+    }
+
+    if (
+      /\b(?:invalid\s+csrf|csrf\s+(?:token\s+)?(?:mismatch|failed|invalid|expired|verification)|session\s+(?:expired|timed?\s*out)|security\s+token\s+(?:invalid|expired|mismatch)|too\s+many\s+requests|rate\s+limit|service\s+temporarily\s+unavailable|temporarily\s+unavailable|server\s+busy|gateway\s+timeout|bad\s+gateway|internal\s+server\s+error|try\s+again\s+later|access\s+denied|cloudflare)\b/i.test(
+        normalized,
+      )
+    ) {
+      return AllotmentStatus.TEMPORARY_ERROR;
+    }
+
+    return null;
   }
 
   /**

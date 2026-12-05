@@ -460,4 +460,44 @@ describe('RegistrarResolver tests', () => {
       persistSpy.mockRestore();
     }
   });
+
+  it('16. skips Step 4 cross-registrar probing and returns undefined for known unsupported registrars like CAMEO', async () => {
+    const kfinSpy = {
+      code: 'KFINTECH',
+      resolveRegistrarIpoCode: jest.fn(),
+    };
+    (registry as unknown as { getAll: jest.Mock }).getAll = jest
+      .fn()
+      .mockReturnValue([kfinSpy]);
+    (registry.get as jest.Mock).mockReturnValue(undefined);
+
+    (prismaService.ipoAllotmentConfig.findUnique as jest.Mock).mockResolvedValue({
+      enabled: true,
+      registrar: 'Cameo Corporate Services Limited',
+      registrarIpoCode: null,
+    });
+    const resConfig = await resolver.resolveAdapter(
+      '16ad8e62-1881-4c3b-b1f3-1ea2af818b91',
+    );
+    expect(resConfig).toBeUndefined();
+    expect(kfinSpy.resolveRegistrarIpoCode).not.toHaveBeenCalled();
+
+    (prismaService.ipoAllotmentConfig.findUnique as jest.Mock).mockResolvedValue(
+      null,
+    );
+    (prismaService.ipoSourceIdentity.findFirst as jest.Mock).mockResolvedValue(
+      null,
+    );
+    (prismaService as unknown as Record<string, unknown>).ipoParticipant = {
+      findFirst: jest.fn().mockResolvedValue({
+        role: 'REGISTRAR',
+        name: 'Cameo Corporate Services Ltd',
+      }),
+    };
+    const resParticipant = await resolver.resolveAdapter(
+      '16ad8e62-1881-4c3b-b1f3-1ea2af818b92',
+    );
+    expect(resParticipant).toBeUndefined();
+    expect(kfinSpy.resolveRegistrarIpoCode).not.toHaveBeenCalled();
+  });
 });

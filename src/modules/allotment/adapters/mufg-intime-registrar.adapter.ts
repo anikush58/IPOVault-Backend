@@ -495,6 +495,18 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       };
     }
 
+    const classified = this.classifyAllotmentTextStatus(
+      `${messageStr} ${resultStr} ${statusStr}`,
+    );
+    if (classified) {
+      return {
+        status: classified,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: messageStr || resultStr || undefined,
+      };
+    }
+
     if (
       statusStr === 'NOT_FOUND' ||
       resultStr === 'RECORD_NOT_FOUND' ||
@@ -638,8 +650,10 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult> {
     const checkedAt = new Date();
     try {
-      const forceRefresh = Boolean(
-        request.requireLiveActiveList && !request.skipForceRefresh,
+      const forceRefresh = this.getEffectiveForceRefresh(
+        Boolean(request.requireLiveActiveList && !request.skipForceRefresh),
+        Boolean(this.cachedCompanyList?.items?.length),
+        request.skipForceRefresh === false,
       );
       const list = await this.getActiveCompanyList(forceRefresh, request);
       return this.matchCompanyInList([...list], request, checkedAt);
@@ -780,6 +794,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
         items: list,
         fetchedAt: Date.now(),
       };
+      this.markLiveCompanyListFetched();
       if (this.redisService?.isAvailable()) {
         void this.redisService.setJson(
           MUFG_REDIS_COMPANY_LIST_KEY,

@@ -132,8 +132,10 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult> {
     const checkedAt = new Date();
     try {
-      const forceRefresh = Boolean(
-        request.requireLiveActiveList && !request.skipForceRefresh,
+      const forceRefresh = this.getEffectiveForceRefresh(
+        Boolean(request.requireLiveActiveList && !request.skipForceRefresh),
+        Boolean(this.cachedCompanies && this.cachedCompanies.length > 0),
+        request.skipForceRefresh === false,
       );
       const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
@@ -293,7 +295,8 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + BIGSHARE_COMPANY_LIST_TTL_MS; // 3.5 min TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = Date.now() + BIGSHARE_COMPANY_LIST_TTL_MS; // 3.5 min TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.markLiveCompanyListFetched();
       if (this.redisService?.isAvailable()) {
         void this.redisService.setJson(
           BIGSHARE_REDIS_COMPANY_LIST_KEY,
@@ -493,6 +496,19 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         const dpidStr = String(comp.DPID || '').toLowerCase();
         const msgStr = String(comp.Message || '').toLowerCase();
 
+        const classifiedComp = this.classifyAllotmentTextStatus(
+          `${comp.DPID || ''} ${comp.Message || ''}`,
+        );
+        if (classifiedComp) {
+          return {
+            status: classifiedComp,
+            sourceCode: this.code,
+            checkedAt,
+            errorMessage:
+              String(comp.Message || comp.DPID || '').trim() || undefined,
+          };
+        }
+
         if (
           comp.Status === 'NOTFOUND' ||
           dpidStr.includes('no data found') ||
@@ -660,6 +676,19 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       // Fall through to text-based parsing if response wasn't JSON
     }
 
+    const classifiedText = this.classifyAllotmentTextStatus(text);
+    if (
+      classifiedText === AllotmentStatus.NOT_YET_AVAILABLE ||
+      classifiedText === AllotmentStatus.CAPTCHA_REQUIRED
+    ) {
+      return {
+        status: classifiedText,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: `Bigshare portal returned ${classifiedText}`,
+      };
+    }
+
     const clean = text.toLowerCase();
 
     if (
@@ -716,12 +745,20 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       };
     }
 
+    if (classifiedText) {
+      return {
+        status: classifiedText,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: `Bigshare portal returned ${classifiedText}`,
+      };
+    }
+
     return {
-      status: AllotmentStatus.APPLICATION_NOT_FOUND,
+      status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
       sourceCode: this.code,
       checkedAt,
-      sharesAllotted: 0,
-      sharesApplied: 0,
+      errorMessage: 'Unrecognized response from Bigshare portal',
     };
   }
 }

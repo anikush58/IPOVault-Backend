@@ -48,6 +48,8 @@ export default {
     if (request.method === 'GET' && url.pathname === '/ipo_status.html') {
       let lastStatus = 502;
       let lastBody = 'Upstream Bigshare servers unavailable';
+      let lastCaptchaBody: string | null = null;
+      let lastCaptchaServer: string | null = null;
 
       for (const server of BIGSHARE_SERVERS) {
         try {
@@ -67,17 +69,36 @@ export default {
           lastBody = body;
 
           if (upstream.ok) {
-            return new Response(body, {
-              status: 200,
-              headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'X-Bigshare-Server': server,
-              },
-            });
+            const hasCaptcha =
+              /CAPTCHA_DETECTED|txtCaptcha|<img[^>]*captcha/i.test(body);
+            if (!hasCaptcha) {
+              return new Response(body, {
+                status: 200,
+                headers: {
+                  'Content-Type': 'text/html; charset=utf-8',
+                  'X-Bigshare-Server': server,
+                },
+              });
+            }
+            if (!lastCaptchaBody) {
+              lastCaptchaBody = body;
+              lastCaptchaServer = server;
+            }
           }
         } catch (err) {
           lastBody = err instanceof Error ? err.message : String(err);
         }
+      }
+
+      if (lastCaptchaBody && lastCaptchaServer) {
+        return new Response(lastCaptchaBody, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Bigshare-Server': lastCaptchaServer,
+            'X-Bigshare-Captcha': '1',
+          },
+        });
       }
 
       return new Response(lastBody, {

@@ -107,8 +107,10 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult> {
     const checkedAt = new Date();
     try {
-      const forceRefresh = Boolean(
-        request.requireLiveActiveList && !request.skipForceRefresh,
+      const forceRefresh = this.getEffectiveForceRefresh(
+        Boolean(request.requireLiveActiveList && !request.skipForceRefresh),
+        Boolean(this.cachedCompanies && this.cachedCompanies.length > 0),
+        request.skipForceRefresh === false,
       );
       const companies = await this.fetchCompanyList(forceRefresh, request);
       if (!companies || companies.length === 0) {
@@ -205,7 +207,8 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
-      this.cacheExpiry = now + SKYLINE_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.cacheExpiry = Date.now() + SKYLINE_COMPANY_LIST_TTL_MS; // 3.5 minutes TTL (3-4 min window to prevent per-IPO HTTP flood)
+      this.markLiveCompanyListFetched();
       if (this.redisService?.isAvailable()) {
         void this.redisService.setJson(
           SKYLINE_REDIS_COMPANY_LIST_KEY,
@@ -413,6 +416,16 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
     html: string,
     checkedAt: Date,
   ): NormalizedAllotmentResult {
+    const precheckStatus = this.classifyAllotmentTextStatus(html);
+    if (precheckStatus) {
+      return {
+        status: precheckStatus,
+        sourceCode: this.code,
+        checkedAt,
+        errorMessage: `Skyline portal returned ${precheckStatus}`,
+      };
+    }
+
     // Check if result section or table is present
     const hasResultSection =
       html.includes('resultsec') ||

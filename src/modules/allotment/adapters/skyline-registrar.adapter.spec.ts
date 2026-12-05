@@ -354,4 +354,64 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
       delete process.env.REGISTRAR_PROXY_TOKEN;
     }
   });
+
+  it('12. classifies pre-declaration and CSRF/session messages safely without false APPLICATION_NOT_FOUND and cools down force refreshes', async () => {
+    const preDecl = adapter.parseAllotmentResultHtml(
+      '<div>Allotment is not yet declared for this IPO.</div>',
+      new Date(),
+    );
+    expect(preDecl.status).toBe(AllotmentStatus.NOT_YET_AVAILABLE);
+
+    const csrfErr = adapter.parseAllotmentResultHtml(
+      '<div>Invalid CSRF token. Please try again later.</div>',
+      new Date(),
+    );
+    expect(csrfErr.status).toBe(AllotmentStatus.TEMPORARY_ERROR);
+
+    let listFetches = 0;
+    const baseTime = 1700000100000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseTime);
+    jest.spyOn(global, 'fetch').mockImplementation(() => {
+      listFetches++;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () =>
+          '<select name="company"><option value="789">Cooldown IPO Ltd</option></select>',
+      } as unknown as Response);
+    });
+
+    try {
+      const code1 = await adapter.resolveRegistrarIpoCode({
+        ipoId: 'sky-cool-1',
+        companyName: 'Cooldown IPO Ltd',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      const code2 = await adapter.resolveRegistrarIpoCode({
+        ipoId: 'sky-cool-2',
+        companyName: 'Cooldown IPO Ltd',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      expect(code1).toBe('789');
+      expect(code2).toBe('789');
+      expect(listFetches).toBe(1);
+
+      nowSpy.mockReturnValue(baseTime + 61_000);
+      await adapter.resolveRegistrarIpoCode({
+        ipoId: 'sky-cool-3',
+        companyName: 'Cooldown IPO Ltd',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      expect(listFetches).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

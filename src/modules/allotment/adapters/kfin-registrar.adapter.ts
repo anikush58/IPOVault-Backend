@@ -439,6 +439,12 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
         ) {
           return { errorStatus: AllotmentStatus.NOT_YET_AVAILABLE, rawMsg };
         }
+        const classified = this.classifyAllotmentTextStatus(
+          `${rawMsg} ${rawStatus}`,
+        );
+        if (classified) {
+          return { errorStatus: classified, rawMsg };
+        }
         if (
           lowerMsg.includes('not found') ||
           lowerMsg.includes('no record') ||

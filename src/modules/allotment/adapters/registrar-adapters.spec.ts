@@ -1834,4 +1834,65 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
       'https://ipo1.bigshareonline.com/Data.aspx/FetchIpodetails',
     ]);
   });
+
+  it('15. does not emit false APPLICATION_NOT_FOUND for pre-declaration or unrecognized Bigshare responses and cools down live refreshes', async () => {
+    const preDecl = adapter.parseAllotmentResult(
+      JSON.stringify({
+        d: { Status: 'NOTFOUND', Message: 'Allotment is not yet declared' },
+      }),
+      mockRequest,
+      new Date(),
+    );
+    expect(preDecl.status).toBe(AllotmentStatus.NOT_YET_AVAILABLE);
+
+    const unrecognized = adapter.parseAllotmentResult(
+      '{}',
+      mockRequest,
+      new Date(),
+    );
+    expect(unrecognized.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
+
+    let listCalls = 0;
+    const baseTime = 1700000200000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseTime);
+    jest.spyOn(global, 'fetch').mockImplementation(() => {
+      listCalls++;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () =>
+          '<select id="ddlCompany"><option value="9055">MATANGI RUBBER LIMITED</option></select>',
+      } as unknown as Response);
+    });
+
+    try {
+      await adapter.resolveRegistrarIpoCode({
+        ipoId: 'big-cool-1',
+        companyName: 'Matangi Rubber Limited',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      await adapter.resolveRegistrarIpoCode({
+        ipoId: 'big-cool-2',
+        companyName: 'Matangi Rubber Limited',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      expect(listCalls).toBe(3);
+
+      nowSpy.mockReturnValue(baseTime + 61_000);
+      await adapter.resolveRegistrarIpoCode({
+        ipoId: 'big-cool-3',
+        companyName: 'Matangi Rubber Limited',
+        identifierType: AllotmentIdentifierType.PAN,
+        identifierValue: 'ABCDE1234F',
+        requireLiveActiveList: true,
+      });
+      expect(listCalls).toBe(6);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

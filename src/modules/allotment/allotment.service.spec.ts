@@ -3576,6 +3576,52 @@ describe('AllotmentService & Resolver Integration', () => {
       persistSpy.mockRestore();
     }
   });
+
+  it('does not persist verified registrar code when live availability canary returns NOT_YET_AVAILABLE', async () => {
+    const ipoId = '422315a3-5bed-47a0-a9d2-1d9e7095a999';
+    prismaMock.ipo.findUnique.mockResolvedValue({
+      id: ipoId,
+      status: 'ALLOTMENT_PENDING',
+      symbol: 'NOTLIVE',
+      allotmentResultAvailableAt: null,
+      company: {
+        displayName: 'Not Live Yet Ltd',
+        legalName: 'Not Live Yet Limited',
+      },
+      allotmentConfig: null,
+      sourceIdentities: [],
+      participants: [],
+    });
+
+    const mockAdapter = {
+      code: 'SKYLINE',
+      resolveRegistrarIpoCode: jest.fn().mockResolvedValue('777'),
+      checkAllotment: jest.fn().mockResolvedValue({
+        status: AllotmentStatus.NOT_YET_AVAILABLE,
+        sourceCode: 'SKYLINE',
+        checkedAt: new Date(),
+      }),
+    };
+
+    const resolveSpy = jest
+      .spyOn(resolver, 'resolveAdapter')
+      .mockResolvedValue({
+        adapter: mockAdapter as any,
+        registrarIpoCode: undefined,
+      });
+    const persistSpy = jest
+      .spyOn(resolver, 'persistDiscoveredRegistrarIdentity')
+      .mockResolvedValue(true);
+
+    try {
+      const res = await service.checkIpoAllotmentAvailability(ipoId);
+      expect(res.available).toBe(false);
+      expect(persistSpy).not.toHaveBeenCalled();
+    } finally {
+      resolveSpy.mockRestore();
+      persistSpy.mockRestore();
+    }
+  });
 });
 
 function moduleAdapterForTest(service: AllotmentService): KfinRegistrarAdapter {

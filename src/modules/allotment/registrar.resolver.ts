@@ -537,6 +537,16 @@ export class RegistrarResolver {
             registrarIpoCode,
           };
         }
+        const knownCode = normalizeKnownRegistrarCode(
+          config.registrar,
+          this.registry,
+        );
+        if (knownCode) {
+          this.logger.warn(
+            `Configured registrar '${config.registrar}' (${knownCode}) for IPO ${targetIpoId} has no registered adapter; skipping cross-registrar fallback probing`,
+          );
+          return undefined;
+        }
       }
     }
 
@@ -566,6 +576,16 @@ export class RegistrarResolver {
           registrarIpoCode,
         };
       }
+      const knownCode = normalizeKnownRegistrarCode(
+        sourceIdentity.source.code || sourceIdentity.source.name,
+        this.registry,
+      );
+      if (knownCode) {
+        this.logger.warn(
+          `Source identity registrar '${sourceIdentity.source.code}' (${knownCode}) for IPO ${targetIpoId || ipoId} has no registered adapter; skipping cross-registrar fallback probing`,
+        );
+        return undefined;
+      }
     }
 
     // 3. Check ipoParticipant table for registrar participant attached to the IPO
@@ -583,6 +603,13 @@ export class RegistrarResolver {
           return {
             adapter,
           };
+        }
+        const knownCode = normalizeKnownRegistrarCode(rawName, this.registry);
+        if (knownCode) {
+          this.logger.warn(
+            `Participant registrar '${rawName}' (${knownCode}) for IPO ${targetIpoId} has no registered adapter; skipping cross-registrar fallback probing`,
+          );
+          return undefined;
         }
       }
     }

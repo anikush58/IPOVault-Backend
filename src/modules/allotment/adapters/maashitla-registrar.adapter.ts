@@ -402,6 +402,13 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           return { errorStatus: AllotmentStatus.NOT_YET_AVAILABLE, rawMsg };
         }
 
+        const classified = this.classifyAllotmentTextStatus(
+          `${rawMsg} ${rawStatus}`,
+        );
+        if (classified) {
+          return { errorStatus: classified, rawMsg };
+        }
+
         if (
           lowerMsg.includes('not found') ||
           lowerMsg.includes('no record') ||
@@ -659,8 +666,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
   ): Promise<string | NormalizedAllotmentResult> {
     const checkedAt = new Date();
     try {
-      const forceRefresh = Boolean(
-        request.requireLiveActiveList && !request.skipForceRefresh,
+      const forceRefresh = this.getEffectiveForceRefresh(
+        Boolean(request.requireLiveActiveList && !request.skipForceRefresh),
+        Boolean(this.cachedCompanyList?.items?.length),
+        request.skipForceRefresh === false,
       );
       const list = await this.fetchActiveCompanyList(forceRefresh, request);
       return this.matchCompanyInList(list, request, checkedAt);
@@ -727,6 +736,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       const items = await this.inFlightDiscovery;
       if (items.length > 0) {
         this.cachedCompanyList = { items, fetchedAt: Date.now() };
+        this.markLiveCompanyListFetched();
         if (this.redisService?.isAvailable()) {
           void this.redisService.setJson(
             MAASHITLA_REDIS_COMPANY_LIST_KEY,

@@ -3398,5 +3398,146 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
         jest.useRealTimers();
       }
     });
+
+    it('delays persistDiscoveredCode on probe_error until canary confirms allotment is live', async () => {
+      const ipoRecord: any = {
+        id: 'ipo-canary-delay',
+        status: IpoStatus.ALLOTMENT_PENDING,
+        symbol: 'DELAYED',
+        allotmentResultAvailableAt: null,
+        company: {
+          displayName: 'Delay Persist Ltd',
+          legalName: 'Delay Persist Limited',
+        },
+        allotmentConfig: null,
+        sourceIdentities: [],
+        participants: [],
+      };
+
+      const adapterMock = {
+        code: 'BIGSHARE',
+        resolveRegistrarIpoCode: jest.fn().mockResolvedValue('9055'),
+        checkAllotment: jest
+          .fn()
+          .mockResolvedValueOnce({
+            status: AllotmentStatus.TEMPORARY_ERROR,
+            sourceCode: 'BIGSHARE',
+            checkedAt: new Date(),
+          })
+          .mockResolvedValueOnce({
+            status: AllotmentStatus.APPLICATION_NOT_FOUND,
+            sourceCode: 'BIGSHARE',
+            checkedAt: new Date(),
+          }),
+      };
+
+      resolverMock.resolveAdapter.mockResolvedValue({
+        adapter: adapterMock,
+        registrarIpoCode: undefined,
+      });
+
+      const first = await service.checkAllotmentAvailabilityDetailed(ipoRecord);
+      expect(first.confirmed).toBe(false);
+      expect(first.reason).toBe('probe_error');
+      expect(resolverMock.persistDiscoveredRegistrarIdentity).not.toHaveBeenCalled();
+
+      const second = await service.checkAllotmentAvailabilityDetailed(ipoRecord);
+      expect(second.confirmed).toBe(true);
+      expect(resolverMock.persistDiscoveredRegistrarIdentity).toHaveBeenCalledWith(
+        'ipo-canary-delay',
+        'BIGSHARE',
+        '9055',
+      );
+    });
+
+    it('transitions OPEN IPO without CLOSE event to ALLOTMENT_PENDING when allotmentDate arrives and triggers automatic checks silently on late Section 8 backfill', async () => {
+      const nowOnAllotmentDay = createISTDateTime('2026-10-03', 10, 0, 0);
+      const adapterMock = {
+        code: 'KFINTECH',
+        resolveRegistrarIpoCode: jest.fn().mockResolvedValue('88356314970'),
+        checkAllotment: jest.fn().mockResolvedValue({
+          status: AllotmentStatus.APPLICATION_NOT_FOUND,
+          sourceCode: 'KFINTECH',
+          checkedAt: nowOnAllotmentDay,
+        }),
+      };
+      resolverMock.resolveAdapter.mockResolvedValue({
+        adapter: adapterMock,
+        registrarIpoCode: '88356314970',
+      });
+
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-open-no-close',
+          status: IpoStatus.OPEN,
+          allotmentResultAvailableAt: null,
+          company: {
+            displayName: 'Open No Close Ltd',
+            legalName: 'Open No Close Limited',
+          },
+          lifecycleEvents: [
+            {
+              eventType: LifecycleEventType.BASIS_OF_ALLOTMENT,
+              eventDate: new Date('2026-10-03T00:00:00.000Z'),
+            },
+          ],
+          allotmentConfig: {
+            enabled: true,
+            registrar: 'KFINTECH',
+            registrarIpoCode: '88356314970',
+          },
+          sourceIdentities: [],
+          participants: [],
+        },
+        {
+          id: 'ipo-late-backfill',
+          status: IpoStatus.LISTED,
+          allotmentResultAvailableAt: null,
+          company: {
+            displayName: 'Late Backfill Ltd',
+            legalName: 'Late Backfill Limited',
+          },
+          lifecycleEvents: [
+            {
+              eventType: LifecycleEventType.CLOSE,
+              eventDate: new Date('2026-10-01T00:00:00.000Z'),
+            },
+            {
+              eventType: LifecycleEventType.BASIS_OF_ALLOTMENT,
+              eventDate: new Date('2026-10-02T00:00:00.000Z'),
+            },
+            {
+              eventType: LifecycleEventType.LISTING,
+              eventDate: new Date('2026-10-03T00:00:00.000Z'),
+            },
+          ],
+          allotmentConfig: {
+            enabled: true,
+            registrar: 'KFINTECH',
+            registrarIpoCode: '88356314970',
+          },
+          sourceIdentities: [],
+          participants: [],
+        },
+      ]);
+
+      const triggerAutoSpy = jest
+        .spyOn(service, 'triggerAutomaticUserAllotmentChecks')
+        .mockResolvedValue(1);
+
+      try {
+        const res = await service.processTimelineTransitions(nowOnAllotmentDay);
+        expect(res.allotmentAwaitedCount).toBe(1);
+        expect(triggerAutoSpy).toHaveBeenCalledWith('ipo-late-backfill');
+        expect(
+          notificationOrchestratorMock.processAllotmentOutEvent,
+        ).toHaveBeenCalledWith('ipo-open-no-close');
+        expect(
+          notificationOrchestratorMock.processAllotmentOutEvent,
+        ).not.toHaveBeenCalledWith('ipo-late-backfill');
+      } finally {
+        triggerAutoSpy.mockRestore();
+      }
+    });
   });
 });

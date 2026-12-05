@@ -577,16 +577,6 @@ export class AllotmentService {
             };
           }
 
-          const rawConfigCode = ipo.allotmentConfig?.registrarIpoCode?.trim();
-          if (liveProbeCode !== rawConfigCode) {
-            await this.persistVerifiedRegistrarCode(
-              ipo.id,
-              adapter.code,
-              liveProbeCode,
-              'availability probe',
-            );
-          }
-
           if (typeof adapter.checkAllotment === 'function') {
             const canaryResult = await adapter.checkAllotment({
               ipoId: ipo.id,
@@ -614,6 +604,16 @@ export class AllotmentService {
                 status: ipo.status,
               };
             }
+          }
+
+          const rawConfigCode = ipo.allotmentConfig?.registrarIpoCode?.trim();
+          if (liveProbeCode !== rawConfigCode) {
+            await this.persistVerifiedRegistrarCode(
+              ipo.id,
+              adapter.code,
+              liveProbeCode,
+              'availability probe',
+            );
           }
 
           const now = new Date();
