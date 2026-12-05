@@ -2378,11 +2378,172 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
 
         <!-- 7. NOTIFICATIONS OPS TAB -->
         <div id="tab-notifications" class="section-view">
-          <div class="stats-grid">
+          <div class="stats-grid" style="margin-bottom:20px;">
             <div class="stat-card"><div class="stat-title">Total Deliveries</div><div class="stat-value" id="notif-total">-</div></div>
             <div class="stat-card"><div class="stat-title">Delivered</div><div class="stat-value" style="color:#10B981" id="notif-delivered">-</div></div>
             <div class="stat-card"><div class="stat-title">Failed</div><div class="stat-value" style="color:#EF4444" id="notif-failed">-</div></div>
             <div class="stat-card"><div class="stat-title">Success Rate</div><div class="stat-value" style="color:#4F46E5" id="notif-rate">-</div></div>
+          </div>
+
+          <!-- Notification Templates Section -->
+          <div style="background:var(--bg-surface); border:1px solid var(--border-color); border-radius:14px; overflow:hidden; box-shadow:var(--shadow-card);">
+            <div style="padding:18px 20px; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-weight:700; font-size:16px; color:var(--text-main);">Notification Templates</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+                  Manage copy, placeholders, draft vs published state for every IPOVault notification. Draft templates stay paused until published.
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="tpl-stat-pill" style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:12px; background:rgba(79,70,229,0.12); color:#4F46E5;">0 Templates</span>
+                <button class="btn-secondary" onclick="loadNotificationTemplates()" style="font-size:12px; padding:7px 12px;">
+                  <i data-feather="refresh-cw"></i> <span>Refresh</span>
+                </button>
+                <button class="btn-primary" onclick="openCreateNotifTemplateModal()" style="font-size:12px; padding:7px 14px;">
+                  + New Template
+                </button>
+              </div>
+            </div>
+
+            <div style="padding:12px 20px; border-bottom:1px solid var(--border-color); background:var(--bg-hover); display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <input
+                type="text"
+                id="notif-tpl-search"
+                placeholder="Search template name, key, title, body..."
+                oninput="filterNotificationTemplates()"
+                style="flex:1; min-width:220px; padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px;"
+              />
+              <select id="notif-tpl-category-filter" onchange="filterNotificationTemplates()" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; font-weight:600;">
+                <option value="ALL">All Categories</option>
+                <option value="LIFECYCLE">Lifecycle</option>
+                <option value="ALLOTMENT">Allotment</option>
+                <option value="LISTING">Listing</option>
+                <option value="DATA">Data Updates</option>
+                <option value="CUSTOM">Custom</option>
+              </select>
+              <select id="notif-tpl-status-filter" onchange="filterNotificationTemplates()" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; font-weight:600;">
+                <option value="ALL">All Statuses</option>
+                <option value="PUBLISHED">Published (Live)</option>
+                <option value="DRAFT">Draft (Paused)</option>
+                <option value="ARCHIVED">Archived</option>
+              </select>
+            </div>
+
+            <div id="notif-tpl-error" style="display:none; margin:14px 20px 0; padding:10px 14px; border-radius:8px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); color:#EF4444; font-size:12px; font-weight:600;"></div>
+
+            <div style="overflow-x:auto;">
+              <table style="width:100%; border-collapse:collapse; min-width:980px;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left; padding:12px 16px;">Template</th>
+                    <th style="text-align:left; padding:12px 14px;">Category / Type</th>
+                    <th style="text-align:left; padding:12px 14px;">Title &amp; Message Template</th>
+                    <th style="text-align:left; padding:12px 14px;">Status</th>
+                    <th style="text-align:right; padding:12px 16px;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="notif-tpl-table-body">
+                  <tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Loading notification templates...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- NOTIFICATION TEMPLATE CREATE / EDIT MODAL -->
+        <div id="modal-notif-template" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.75); backdrop-filter:blur(6px); z-index:10000; align-items:center; justify-content:center; padding:16px;">
+          <div style="background:var(--bg-surface); border:1px solid var(--border-color); border-radius:16px; width:100%; max-width:960px; max-height:92vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 20px 40px rgba(0,0,0,0.35);">
+            <div style="padding:16px 22px; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; background:var(--bg-hover);">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span id="tpl-modal-heading" style="font-weight:700; font-size:16px; color:var(--text-main);">Edit Notification Template</span>
+                <span id="tpl-modal-status-pill" style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:10px; background:rgba(16,185,129,0.15); color:#10B981;">PUBLISHED</span>
+              </div>
+              <button type="button" onclick="closeNotifTemplateModal()" style="background:none; border:none; font-size:24px; color:var(--text-muted); cursor:pointer; line-height:1;">&times;</button>
+            </div>
+            <div style="display:flex; flex:1; overflow-y:auto; flex-wrap:wrap;">
+              <div style="flex:1.3; min-width:320px; padding:20px 22px; border-right:1px solid var(--border-color); display:flex; flex-direction:column; gap:14px;">
+                <div id="tpl-modal-error" style="display:none; padding:10px 14px; border-radius:8px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); color:#EF4444; font-size:12px; font-weight:600;"></div>
+                <input type="hidden" id="tpl-form-id" value="" />
+                <input type="hidden" id="tpl-form-is-system" value="false" />
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                  <div>
+                    <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Template Key</label>
+                    <input type="text" id="tpl-form-key" placeholder="e.g. CUSTOM_PROMO_ALERT" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; font-family:monospace;" />
+                  </div>
+                  <div>
+                    <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Display Name</label>
+                    <input type="text" id="tpl-form-name" oninput="updateNotifTemplatePreview()" placeholder="Template display name" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px;" />
+                  </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                  <div>
+                    <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Category</label>
+                    <select id="tpl-form-category" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px;">
+                      <option value="LIFECYCLE">LIFECYCLE</option>
+                      <option value="ALLOTMENT">ALLOTMENT</option>
+                      <option value="LISTING">LISTING</option>
+                      <option value="DATA">DATA</option>
+                      <option value="CUSTOM">CUSTOM</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Notification Channel Type</label>
+                    <select id="tpl-form-type" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px;">
+                      <option value="IPO_OPENED">IPO_OPENED</option>
+                      <option value="IPO_CLOSED">IPO_CLOSED</option>
+                      <option value="ALLOTTED_RESULT_AVAILABLE">ALLOTTED_RESULT_AVAILABLE</option>
+                      <option value="IPO_LISTING_SOON">IPO_LISTING_SOON</option>
+                      <option value="IPO_DATA_CHANGED">IPO_DATA_CHANGED</option>
+                      <option value="IPO_DATA_QUALITY_WARNING">IPO_DATA_QUALITY_WARNING</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Description / Trigger</label>
+                  <input type="text" id="tpl-form-description" placeholder="When this notification is triggered..." style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px;" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Title Template</label>
+                  <input type="text" id="tpl-form-title" onfocus="window._tplActiveField='tpl-form-title'" oninput="updateNotifTemplatePreview()" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:13px; font-weight:600;" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:5px;">Body / Message Template</label>
+                  <textarea id="tpl-form-body" rows="3" onfocus="window._tplActiveField='tpl-form-body'" oninput="updateNotifTemplatePreview()" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-main); color:var(--text-main); font-size:12px; line-height:1.5; resize:vertical;"></textarea>
+                </div>
+                <div>
+                  <div style="font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:6px;">Available Placeholders (click to insert):</div>
+                  <div id="tpl-form-variables" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+                </div>
+                <label style="display:flex; align-items:center; gap:8px; font-size:12px; font-weight:600; color:var(--text-main); cursor:pointer;">
+                  <input type="checkbox" id="tpl-form-enabled" checked />
+                  <span>Enabled when published</span>
+                </label>
+              </div>
+              <div style="flex:0.9; min-width:260px; padding:20px 22px; background:var(--bg-hover); display:flex; flex-direction:column; gap:12px;">
+                <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:var(--text-muted);">Live Mobile Notification Preview</div>
+                <div style="background:#0F172A; color:#F8FAFC; border-radius:14px; padding:14px 16px; border:1px solid #334155; box-shadow:0 10px 25px rgba(0,0,0,0.25);">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:10px; color:#94A3B8; margin-bottom:6px;">
+                    <span>IPOVAULT &middot; PUSH &amp; IN-APP</span>
+                    <span>now</span>
+                  </div>
+                  <div id="tpl-preview-title" style="font-weight:700; font-size:14px; color:#FFFFFF; margin-bottom:4px;">Preview Title</div>
+                  <div id="tpl-preview-body" style="font-size:12px; color:#CBD5E1; line-height:1.45;">Preview message body</div>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); line-height:1.45;">
+                  Sample values used: <code style="font-family:monospace;">Matangi Rubber (MATANGI)</code>, <code style="font-family:monospace;">100 shares</code>, <code style="font-family:monospace;">₹142.5</code>.
+                </div>
+              </div>
+            </div>
+            <div style="padding:14px 22px; border-top:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:var(--bg-surface);">
+              <div>
+                <button type="button" id="tpl-modal-reset-btn" class="btn-secondary" onclick="resetCurrentNotifTemplate()" style="font-size:12px; padding:7px 12px;">Reset to Default</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <button type="button" class="btn-secondary" onclick="closeNotifTemplateModal()" style="font-size:12px; padding:7px 14px;">Cancel</button>
+                <button type="button" class="btn-secondary" onclick="saveNotifTemplate('DRAFT')" style="font-size:12px; padding:7px 14px;">Save as Draft</button>
+                <button type="button" class="btn-primary" onclick="saveNotifTemplate('PUBLISHED')" style="font-size:12px; padding:7px 16px;">Save &amp; Publish</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -6955,6 +7116,287 @@ export function renderConsoleHtml(_baseUrl = '/api/v1/console/api'): string {
         document.getElementById('notif-rate').textContent = (data.deliverySuccessRatePercentage ?? 100) + '%';
       } catch (err) {
         console.error('Notif ops error:', err);
+      }
+      await loadNotificationTemplates();
+    }
+
+    let cachedNotifTemplates = [];
+    window._tplActiveField = 'tpl-form-body';
+    const NOTIF_SAMPLE_VARS = {
+      companyName: 'Matangi Rubber Limited',
+      symbol: 'MATANGI',
+      symbolText: ' (MATANGI)',
+      openDate: '2026-12-08',
+      openDateText: ' and opens on 2026-12-08',
+      eventDate: '2026-12-10',
+      windowDays: '3',
+      sharesAllotted: '100',
+      sharesApplied: '200',
+      allottedCount: '2',
+      totalSharesAllotted: '200',
+      totalSharesText: ' (200 shares)',
+      listingPrice: '142.5',
+      listingGainPct: '+18.75%',
+      gainSummary: ' (+18.75%, listing gain)',
+      fieldName: 'close_date',
+      oldValue: '2026-12-09',
+      newValue: '2026-12-10',
+      qualityCondition: 'NEEDS_REVIEW',
+      reason: 'Missing registrar IPO code',
+    };
+
+    function renderTemplateSample(str) {
+      return String(str || '').replace(/{([a-zA-Z0-9_]+)}/g, function(m, k) {
+        return Object.prototype.hasOwnProperty.call(NOTIF_SAMPLE_VARS, k) ? NOTIF_SAMPLE_VARS[k] : m;
+      });
+    }
+
+    async function loadNotificationTemplates() {
+      const tbody = document.getElementById('notif-tpl-table-body');
+      const errBox = document.getElementById('notif-tpl-error');
+      if (errBox) errBox.style.display = 'none';
+      try {
+        const res = await fetch(API_BASE + '/notification-templates');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const json = await res.json();
+        const data = json.data || json;
+        cachedNotifTemplates = Array.isArray(data.items) ? data.items : [];
+        const pill = document.getElementById('tpl-stat-pill');
+        if (pill && data.counts) {
+          pill.textContent = data.counts.published + ' Published / ' + data.counts.draft + ' Draft';
+        }
+        filterNotificationTemplates();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = 'Failed to load templates: ' + err.message;
+          errBox.style.display = 'block';
+        }
+        if (tbody) {
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:24px; color:#EF4444;">Failed to load notification templates.</td></tr>';
+        }
+      }
+    }
+
+    function filterNotificationTemplates() {
+      const tbody = document.getElementById('notif-tpl-table-body');
+      if (!tbody) return;
+      const q = (document.getElementById('notif-tpl-search')?.value || '').trim().toLowerCase();
+      const cat = document.getElementById('notif-tpl-category-filter')?.value || 'ALL';
+      const st = document.getElementById('notif-tpl-status-filter')?.value || 'ALL';
+
+      const list = cachedNotifTemplates.filter(function(t) {
+        if (cat !== 'ALL' && t.category !== cat) return false;
+        if (st !== 'ALL' && t.status !== st) return false;
+        if (q) {
+          const hay = ((t.name || '') + ' ' + (t.key || '') + ' ' + (t.titleTemplate || '') + ' ' + (t.bodyTemplate || '')).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      });
+
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:28px; color:var(--text-muted);">No matching notification templates.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = list.map(function(t) {
+        const isPub = t.status === 'PUBLISHED';
+        const statusHtml = isPub
+          ? '<span style="font-size:11px; font-weight:700; padding:3px 9px; border-radius:12px; background:rgba(16,185,129,0.14); color:#10B981;">PUBLISHED</span>'
+          : '<span style="font-size:11px; font-weight:700; padding:3px 9px; border-radius:12px; background:rgba(245,158,11,0.14); color:#D97706;">' + escapeHtml(t.status) + '</span>';
+        const enabledTag = t.isEnabled
+          ? ''
+          : ' <span style="font-size:10px; padding:2px 6px; border-radius:6px; background:rgba(239,68,68,0.12); color:#EF4444; font-weight:700;">PAUSED</span>';
+        const pubBtn = isPub
+          ? '<button class="btn-secondary" data-id="' + escapeHtml(t.id) + '" onclick="toggleNotifTemplatePublish(this.dataset.id, false)" style="font-size:11px; padding:4px 9px;">Unpublish</button>'
+          : '<button class="btn-primary" data-id="' + escapeHtml(t.id) + '" onclick="toggleNotifTemplatePublish(this.dataset.id, true)" style="font-size:11px; padding:4px 9px;">Publish</button>';
+        const delBtn = !t.isSystem
+          ? '<button class="btn-secondary" data-id="' + escapeHtml(t.id) + '" onclick="deleteNotifTemplate(this.dataset.id)" style="font-size:11px; padding:4px 9px; color:#EF4444;">Delete</button>'
+          : '';
+        return '<tr style="border-bottom:1px solid var(--border-color);">' +
+          '<td style="padding:12px 16px; vertical-align:top;">' +
+            '<div style="font-weight:700; font-size:13px; color:var(--text-main);">' + escapeHtml(t.name) + '</div>' +
+            '<div style="font-family:monospace; font-size:11px; color:var(--text-muted); margin-top:2px;">' + escapeHtml(t.key) + '</div>' +
+            (t.description ? '<div style="font-size:11px; color:var(--text-subtle); margin-top:4px; max-width:250px;">' + escapeHtml(t.description) + '</div>' : '') +
+          '</td>' +
+          '<td style="padding:12px 14px; vertical-align:top;">' +
+            '<span style="font-size:11px; font-weight:700; color:#4F46E5; background:rgba(79,70,229,0.1); padding:2px 7px; border-radius:6px;">' + escapeHtml(t.category) + '</span>' +
+            '<div style="font-family:monospace; font-size:10px; color:var(--text-muted); margin-top:6px;">' + escapeHtml(t.notificationType) + '</div>' +
+          '</td>' +
+          '<td style="padding:12px 14px; vertical-align:top; max-width:380px;">' +
+            '<div style="font-weight:600; font-size:12px; color:var(--text-main);">' + escapeHtml(t.titleTemplate) + '</div>' +
+            '<div style="font-size:12px; color:var(--text-muted); margin-top:3px; line-height:1.4;">' + escapeHtml(t.bodyTemplate) + '</div>' +
+            '<div style="font-size:11px; color:#10B981; margin-top:5px;">Preview: ' + escapeHtml(renderTemplateSample(t.titleTemplate)) + ' &mdash; ' + escapeHtml(renderTemplateSample(t.bodyTemplate)) + '</div>' +
+          '</td>' +
+          '<td style="padding:12px 14px; vertical-align:top;">' + statusHtml + enabledTag + '</td>' +
+          '<td style="padding:12px 16px; vertical-align:top; text-align:right; white-space:nowrap;">' +
+            '<div style="display:inline-flex; gap:6px;">' +
+              '<button class="btn-secondary" data-id="' + escapeHtml(t.id) + '" onclick="openEditNotifTemplateModal(this.dataset.id)" style="font-size:11px; padding:4px 10px;">Edit</button>' +
+              pubBtn +
+              delBtn +
+            '</div>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    function renderTplVariableChips(vars) {
+      const box = document.getElementById('tpl-form-variables');
+      if (!box) return;
+      const list = Array.isArray(vars) && vars.length > 0 ? vars : ['companyName', 'symbol', 'symbolText'];
+      box.innerHTML = list.map(function(v) {
+        return '<button type="button" data-var="' + escapeHtml(v) + '" onclick="insertNotifVar(this.dataset.var)" style="font-family:monospace; font-size:11px; padding:3px 8px; border-radius:6px; border:1px solid var(--border-color); background:var(--bg-hover); color:var(--text-main); cursor:pointer;">{' + escapeHtml(v) + '}</button>';
+      }).join('');
+    }
+
+    function insertNotifVar(varName) {
+      const fieldId = window._tplActiveField || 'tpl-form-body';
+      const el = document.getElementById(fieldId);
+      if (!el) return;
+      const token = '{' + varName + '}';
+      const start = el.selectionStart || el.value.length;
+      const end = el.selectionEnd || el.value.length;
+      el.value = el.value.slice(0, start) + token + el.value.slice(end);
+      el.focus();
+      updateNotifTemplatePreview();
+    }
+
+    function updateNotifTemplatePreview() {
+      const t = document.getElementById('tpl-form-title')?.value || '';
+      const b = document.getElementById('tpl-form-body')?.value || '';
+      const pt = document.getElementById('tpl-preview-title');
+      const pb = document.getElementById('tpl-preview-body');
+      if (pt) pt.textContent = renderTemplateSample(t) || 'Notification Title';
+      if (pb) pb.textContent = renderTemplateSample(b) || 'Notification message body';
+    }
+
+    function openCreateNotifTemplateModal() {
+      document.getElementById('tpl-modal-error').style.display = 'none';
+      document.getElementById('tpl-modal-heading').textContent = 'Create Notification Template';
+      document.getElementById('tpl-modal-status-pill').textContent = 'DRAFT';
+      document.getElementById('tpl-form-id').value = '';
+      document.getElementById('tpl-form-is-system').value = 'false';
+      const keyEl = document.getElementById('tpl-form-key');
+      keyEl.value = '';
+      keyEl.disabled = false;
+      document.getElementById('tpl-form-name').value = '';
+      document.getElementById('tpl-form-category').value = 'CUSTOM';
+      document.getElementById('tpl-form-type').value = 'IPO_OPENED';
+      document.getElementById('tpl-form-description').value = '';
+      document.getElementById('tpl-form-title').value = '';
+      document.getElementById('tpl-form-body').value = '';
+      document.getElementById('tpl-form-enabled').checked = true;
+      document.getElementById('tpl-modal-reset-btn').style.display = 'none';
+      renderTplVariableChips(['companyName', 'symbol', 'symbolText', 'eventDate']);
+      updateNotifTemplatePreview();
+      document.getElementById('modal-notif-template').style.display = 'flex';
+    }
+
+    function openEditNotifTemplateModal(id) {
+      const tpl = cachedNotifTemplates.find(function(t) { return t.id === id; });
+      if (!tpl) return;
+      document.getElementById('tpl-modal-error').style.display = 'none';
+      document.getElementById('tpl-modal-heading').textContent = 'Edit Notification Template';
+      document.getElementById('tpl-modal-status-pill').textContent = tpl.status;
+      document.getElementById('tpl-form-id').value = tpl.id;
+      document.getElementById('tpl-form-is-system').value = tpl.isSystem ? 'true' : 'false';
+      const keyEl = document.getElementById('tpl-form-key');
+      keyEl.value = tpl.key;
+      keyEl.disabled = true;
+      document.getElementById('tpl-form-name').value = tpl.name || '';
+      document.getElementById('tpl-form-category').value = tpl.category || 'LIFECYCLE';
+      document.getElementById('tpl-form-type').value = tpl.notificationType || 'IPO_OPENED';
+      document.getElementById('tpl-form-description').value = tpl.description || '';
+      document.getElementById('tpl-form-title').value = tpl.titleTemplate || '';
+      document.getElementById('tpl-form-body').value = tpl.bodyTemplate || '';
+      document.getElementById('tpl-form-enabled').checked = tpl.isEnabled !== false;
+      document.getElementById('tpl-modal-reset-btn').style.display = tpl.isSystem ? 'inline-flex' : 'none';
+      renderTplVariableChips(tpl.variables);
+      updateNotifTemplatePreview();
+      document.getElementById('modal-notif-template').style.display = 'flex';
+    }
+
+    function closeNotifTemplateModal() {
+      const modal = document.getElementById('modal-notif-template');
+      if (modal) modal.style.display = 'none';
+    }
+
+    async function saveNotifTemplate(targetStatus) {
+      const errBox = document.getElementById('tpl-modal-error');
+      errBox.style.display = 'none';
+      const id = document.getElementById('tpl-form-id').value;
+      const payload = {
+        name: document.getElementById('tpl-form-name').value.trim(),
+        category: document.getElementById('tpl-form-category').value,
+        notificationType: document.getElementById('tpl-form-type').value,
+        description: document.getElementById('tpl-form-description').value.trim() || null,
+        titleTemplate: document.getElementById('tpl-form-title').value.trim(),
+        bodyTemplate: document.getElementById('tpl-form-body').value.trim(),
+        isEnabled: document.getElementById('tpl-form-enabled').checked,
+        status: targetStatus,
+      };
+      if (!id) {
+        payload.key = document.getElementById('tpl-form-key').value.trim().toUpperCase();
+      }
+      try {
+        const url = id ? (API_BASE + '/notification-templates/' + encodeURIComponent(id)) : (API_BASE + '/notification-templates');
+        const res = await fetch(url, {
+          method: id ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json().catch(function() { return {}; });
+        if (!res.ok) {
+          throw new Error(json.message || 'Save failed (HTTP ' + res.status + ')');
+        }
+        closeNotifTemplateModal();
+        showToast(targetStatus === 'PUBLISHED' ? 'Notification template saved & published.' : 'Notification template saved as draft.');
+        await loadNotificationTemplates();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.style.display = 'block';
+      }
+    }
+
+    async function toggleNotifTemplatePublish(id, publish) {
+      try {
+        const endpoint = publish ? '/publish' : '/unpublish';
+        const res = await fetch(API_BASE + '/notification-templates/' + encodeURIComponent(id) + endpoint, { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        showToast(publish ? 'Template published live.' : 'Template unpublished (moved to Draft).');
+        await loadNotificationTemplates();
+      } catch (err) {
+        alert('Action failed: ' + err.message);
+      }
+    }
+
+    async function resetCurrentNotifTemplate() {
+      const id = document.getElementById('tpl-form-id').value;
+      if (!id) return;
+      try {
+        const res = await fetch(API_BASE + '/notification-templates/' + encodeURIComponent(id) + '/reset', { method: 'POST' });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.message || 'Reset failed');
+        const updated = json.data || json;
+        document.getElementById('tpl-form-title').value = updated.titleTemplate || '';
+        document.getElementById('tpl-form-body').value = updated.bodyTemplate || '';
+        updateNotifTemplatePreview();
+        showToast('Template reset to default copy.');
+        await loadNotificationTemplates();
+      } catch (err) {
+        alert('Reset failed: ' + err.message);
+      }
+    }
+
+    async function deleteNotifTemplate(id) {
+      if (!confirm('Delete this custom notification template?')) return;
+      try {
+        const res = await fetch(API_BASE + '/notification-templates/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        showToast('Custom template deleted.');
+        await loadNotificationTemplates();
+      } catch (err) {
+        alert('Delete failed: ' + err.message);
       }
     }
 

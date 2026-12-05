@@ -1085,3 +1085,27 @@ model UserFeedback {
   @@index([createdAt(sort: Desc)])
   @@map("user_feedback")
 }
+
+model NotificationTemplate {
+  id               String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key              String            @unique
+  name             String
+  description      String?           @db.Text
+  category         String            @default("SYSTEM")
+  notificationType NotificationType  @map("notification_type")
+  titleTemplate    String            @map("title_template")
+  bodyTemplate     String            @map("body_template") @db.Text
+  defaultTitle     String            @map("default_title")
+  defaultBody      String            @map("default_body") @db.Text
+  variables        String[]          @default([])
+  status           PublicationStatus @default(PUBLISHED)
+  isEnabled        Boolean           @default(true) @map("is_enabled")
+  isSystem         Boolean           @default(false) @map("is_system")
+  displayOrder     Int               @default(0) @map("display_order")
+  publishedAt      DateTime?         @map("published_at") @db.Timestamptz(6)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, displayOrder])
+  @@map("notification_templates")
+}

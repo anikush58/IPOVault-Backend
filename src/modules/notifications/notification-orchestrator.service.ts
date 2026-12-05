@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { DiscoveryQualityGateService } from '../discovery/discovery-quality-gate.service';
 import {
@@ -10,7 +10,13 @@ import { NotificationRepository } from './notification.repository';
 import {
   buildAllotmentResultDeduplicationKey,
   buildIpoAllotmentOutDeduplicationKey,
+  CreateNotificationInput,
 } from './notification.types';
+import { NotificationTemplateKey } from './notification-template.catalog';
+import {
+  NotificationTemplateDispatchHandle,
+  NotificationTemplateService,
+} from './notification-template.service';
 
 export interface OrchestrationResult {
   evaluatedCount: number;
@@ -31,7 +37,27 @@ export class NotificationOrchestratorService {
     private readonly repository: NotificationRepository,
     private readonly generator: NotificationEventGenerator,
     private readonly qualityGateService: DiscoveryQualityGateService,
+    @Optional() private readonly templateService?: NotificationTemplateService,
   ) {}
+
+  private buildCommonTemplateVars(
+    ipo: IpoNotificationContext,
+  ): Record<string, string | number | null | undefined> {
+    return {
+      companyName: ipo.companyName,
+      symbol: ipo.symbol ?? '',
+      symbolText: ipo.symbol ? ` (${ipo.symbol})` : '',
+    };
+  }
+
+  private async prepareDispatch(
+    key: NotificationTemplateKey,
+  ): Promise<NotificationTemplateDispatchHandle> {
+    if (!this.templateService) {
+      return { suppressed: false, apply: (input) => input };
+    }
+    return this.templateService.prepareTemplateDispatch(key);
+  }
 
   /**
    * Evaluates IPO lifecycle events (OPEN, CLOSE, LISTING) and generates user-scoped notifications.
@@ -94,18 +120,39 @@ export class NotificationOrchestratorService {
           priceBandHigh: event.ipo.priceBandHigh ? Number(event.ipo.priceBandHigh) : null,
         };
 
+        const lifecycleTplKey =
+          event.eventType === 'OPEN'
+            ? NotificationTemplateKey.IPO_OPENED
+            : event.eventType === 'CLOSE'
+              ? NotificationTemplateKey.IPO_CLOSED
+              : event.eventType === 'LISTING'
+                ? NotificationTemplateKey.IPO_LISTING_SOON
+                : null;
+        const dispatch = lifecycleTplKey
+          ? await this.prepareDispatch(lifecycleTplKey)
+          : { suppressed: false, apply: (i: CreateNotificationInput) => i };
+        if (dispatch.suppressed) {
+          continue;
+        }
+        const eventDateIso = event.eventDate.toISOString().split('T')[0];
+
         for (const userId of targetUsers) {
           result.evaluatedCount++;
-          const input = this.generator.generateLifecycleNotification(
+          const generated = this.generator.generateLifecycleNotification(
             userId,
             ipoContext,
             event,
             evalDate,
           );
 
-          if (!input) {
+          if (!generated) {
             continue;
           }
+
+          const input = dispatch.apply(generated, {
+            ...this.buildCommonTemplateVars(ipoContext),
+            eventDate: eventDateIso,
+          });
 
           const created = await this.repository.createNotification(input);
           if (created) {
@@ -165,6 +212,13 @@ export class NotificationOrchestratorService {
         return result;
       }
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_DATA_CHANGED,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const changeEvent of changeEvents) {
         const ipoContext: IpoNotificationContext = {
           id: changeEvent.ipo.id,
@@ -175,11 +229,17 @@ export class NotificationOrchestratorService {
 
         for (const userId of targetUsers) {
           result.evaluatedCount++;
-          const input = this.generator.generateDataChangeNotification(
+          const generated = this.generator.generateDataChangeNotification(
             userId,
             ipoContext,
             changeEvent,
           );
+          const input = dispatch.apply(generated, {
+            ...this.buildCommonTemplateVars(ipoContext),
+            fieldName: changeEvent.fieldName,
+            oldValue: changeEvent.oldValue ?? 'N/A',
+            newValue: changeEvent.newValue ?? 'N/A',
+          });
 
           const created = await this.repository.createNotification(input);
           if (created) {
@@ -257,14 +317,26 @@ export class NotificationOrchestratorService {
         return result;
       }
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_DATA_QUALITY_WARNING,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateQualityWarningNotification(
+        const generated = this.generator.generateQualityWarningNotification(
           userId,
           ipoContext,
           report.status,
           primaryReason,
         );
+        const input = dispatch.apply(generated, {
+          ...this.buildCommonTemplateVars(ipoContext),
+          qualityCondition: report.status,
+          reason: primaryReason,
+        });
 
         const created = await this.repository.createNotification(input);
         if (created) {
@@ -345,19 +417,34 @@ export class NotificationOrchestratorService {
         maskedId: item.maskedId,
       };
 
-      const input = this.generator.generateAllotmentResultNotification(
+      const generatedObs = this.generator.generateAllotmentResultNotification(
         userId,
         ipoContext,
         obsContext,
       );
 
-      if (!input) {
+      if (!generatedObs) {
         // Non-definitive status (e.g. UNKNOWN, FAILED, RATE_LIMITED) -> excluded
         this.logger.debug(
           `Allotment status ${item.status} for item ${jobItemId} is not definitive (skipping notification)`,
         );
         return result;
       }
+
+      const obsTplKey =
+        item.status === 'PARTIALLY_ALLOTTED'
+          ? NotificationTemplateKey.ALLOTMENT_PARTIALLY_ALLOTTED
+          : NotificationTemplateKey.ALLOTMENT_ALLOTTED;
+      const dispatch = await this.prepareDispatch(obsTplKey);
+      if (dispatch.suppressed) {
+        result.suppressedCount++;
+        return result;
+      }
+      const input = dispatch.apply(generatedObs, {
+        ...this.buildCommonTemplateVars(ipoContext),
+        sharesAllotted: obsContext.sharesAllotted ?? 'N/A',
+        sharesApplied: obsContext.sharesApplied ?? 'N/A',
+      });
 
       const created = await this.repository.createNotification(input);
       if (created) {
@@ -487,9 +574,16 @@ export class NotificationOrchestratorService {
             return totalResult;
           }
 
-          const outFallback = this.generator.generateAllotmentOutNotification(
-            userId,
-            ipoContext,
+          const outDispatch = await this.prepareDispatch(
+            NotificationTemplateKey.IPO_ALLOTMENT_OUT,
+          );
+          if (outDispatch.suppressed) {
+            totalResult.suppressedCount = 1;
+            return totalResult;
+          }
+          const outFallback = outDispatch.apply(
+            this.generator.generateAllotmentOutNotification(userId, ipoContext),
+            this.buildCommonTemplateVars(ipoContext),
           );
           const fallbackCreated = await this.repository.createNotification(outFallback);
           if (fallbackCreated) {
@@ -506,7 +600,35 @@ export class NotificationOrchestratorService {
         return totalResult;
       }
 
-      const created = await this.repository.createNotification(summaryInput);
+      const wonObs = obsContexts.filter(
+        (obs) => obs.status === 'ALLOTTED' || obs.status === 'PARTIALLY_ALLOTTED',
+      );
+      const summaryTplKey =
+        wonObs.length > 1
+          ? NotificationTemplateKey.ALLOTMENT_MULTI_ACCOUNT_WON
+          : wonObs[0]?.status === 'PARTIALLY_ALLOTTED'
+            ? NotificationTemplateKey.ALLOTMENT_PARTIALLY_ALLOTTED
+            : NotificationTemplateKey.ALLOTMENT_ALLOTTED;
+      const summaryDispatch = await this.prepareDispatch(summaryTplKey);
+      if (summaryDispatch.suppressed) {
+        totalResult.suppressedCount = 1;
+        return totalResult;
+      }
+      const totalSharesWon = wonObs.reduce(
+        (sum, obs) => sum + (obs.sharesAllotted ?? 0),
+        0,
+      );
+      const finalSummaryInput = summaryDispatch.apply(summaryInput, {
+        ...this.buildCommonTemplateVars(ipoContext),
+        sharesAllotted: wonObs[0]?.sharesAllotted ?? 'N/A',
+        sharesApplied: wonObs[0]?.sharesApplied ?? 'N/A',
+        allottedCount: wonObs.length,
+        totalSharesAllotted: totalSharesWon,
+        totalSharesText:
+          totalSharesWon > 0 ? ` (${totalSharesWon} shares)` : '',
+      });
+
+      const created = await this.repository.createNotification(finalSummaryInput);
       if (created) {
         totalResult.createdCount = 1;
         this.logger.log(
@@ -768,11 +890,18 @@ export class NotificationOrchestratorService {
         priceBandHigh: ipo.priceBandHigh ? Number(ipo.priceBandHigh) : null,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_ALLOTMENT_OUT,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of eligibleUserIds) {
         result.evaluatedCount++;
-        const input = this.generator.generateAllotmentOutNotification(
-          userId,
-          ipoContext,
+        const input = dispatch.apply(
+          this.generator.generateAllotmentOutNotification(userId, ipoContext),
+          this.buildCommonTemplateVars(ipoContext),
         );
 
         const created = await this.repository.createNotification(input);
@@ -828,12 +957,26 @@ export class NotificationOrchestratorService {
         status: ipo.status,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.NEW_IPO_PUBLISHED,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateNewIpoPublishedNotification(
-          userId,
-          ipoContext,
-          openDateIso,
+        const input = dispatch.apply(
+          this.generator.generateNewIpoPublishedNotification(
+            userId,
+            ipoContext,
+            openDateIso,
+          ),
+          {
+            ...this.buildCommonTemplateVars(ipoContext),
+            openDate: openDateIso ?? '',
+            openDateText: openDateIso ? ` and opens on ${openDateIso}` : '',
+          },
         );
         const created = await this.repository.createNotification(input);
         if (created) result.createdCount++;
@@ -882,12 +1025,25 @@ export class NotificationOrchestratorService {
         status: ipo.status,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_CLOSING_TODAY,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateClosingTodayNotification(
-          userId,
-          ipoContext,
-          closeDateIso,
+        const input = dispatch.apply(
+          this.generator.generateClosingTodayNotification(
+            userId,
+            ipoContext,
+            closeDateIso,
+          ),
+          {
+            ...this.buildCommonTemplateVars(ipoContext),
+            eventDate: closeDateIso,
+          },
         );
         const created = await this.repository.createNotification(input);
         if (created) result.createdCount++;
@@ -947,12 +1103,25 @@ export class NotificationOrchestratorService {
         status: ipo.status,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_ALLOTMENT_EXPECTED,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateAllotmentExpectedTodayNotification(
-          userId,
-          ipoContext,
-          allotmentDateIso,
+        const input = dispatch.apply(
+          this.generator.generateAllotmentExpectedTodayNotification(
+            userId,
+            ipoContext,
+            allotmentDateIso,
+          ),
+          {
+            ...this.buildCommonTemplateVars(ipoContext),
+            eventDate: allotmentDateIso,
+          },
         );
         const created = await this.repository.createNotification(input);
         if (created) result.createdCount++;
@@ -1005,12 +1174,25 @@ export class NotificationOrchestratorService {
         status: ipo.status,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_LISTING_TODAY,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateListingTodayNotification(
-          userId,
-          ipoContext,
-          listingDateIso,
+        const input = dispatch.apply(
+          this.generator.generateListingTodayNotification(
+            userId,
+            ipoContext,
+            listingDateIso,
+          ),
+          {
+            ...this.buildCommonTemplateVars(ipoContext),
+            eventDate: listingDateIso,
+          },
         );
         const created = await this.repository.createNotification(input);
         if (created) result.createdCount++;
@@ -1068,13 +1250,48 @@ export class NotificationOrchestratorService {
         status: ipo.status,
       };
 
+      const dispatch = await this.prepareDispatch(
+        NotificationTemplateKey.IPO_LISTED_PRICE,
+      );
+      if (dispatch.suppressed) {
+        return result;
+      }
+      const formattedPrice = Number(listingPrice.toFixed(2)).toString();
+      let normalizedPctStr = '';
+      let gainSummary = '';
+      if (
+        listingGainPct !== undefined &&
+        listingGainPct !== null &&
+        Number.isFinite(listingGainPct)
+      ) {
+        const normalizedPct = Number(listingGainPct.toFixed(2));
+        const sign = normalizedPct > 0 ? '+' : '';
+        const pctStr = `${sign}${normalizedPct}%`;
+        normalizedPctStr = pctStr;
+        const outcomeLabel =
+          normalizedPct > 0
+            ? 'listing gain'
+            : normalizedPct < 0
+              ? 'listing discount'
+              : 'flat vs issue price';
+        gainSummary = ` (${pctStr}, ${outcomeLabel})`;
+      }
+
       for (const userId of targetUsers) {
         result.evaluatedCount++;
-        const input = this.generator.generateListedPriceNotification(
-          userId,
-          ipoContext,
-          listingPrice,
-          listingGainPct ?? null,
+        const input = dispatch.apply(
+          this.generator.generateListedPriceNotification(
+            userId,
+            ipoContext,
+            listingPrice,
+            listingGainPct ?? null,
+          ),
+          {
+            ...this.buildCommonTemplateVars(ipoContext),
+            listingPrice: formattedPrice,
+            listingGainPct: normalizedPctStr,
+            gainSummary,
+          },
         );
         const created = await this.repository.createNotification(input);
         if (created) result.createdCount++;

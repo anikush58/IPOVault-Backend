@@ -6,6 +6,7 @@ import {
   Get,
   Header,
   Logger,
+  Optional,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -55,6 +56,12 @@ import {
   proPlanQuerySchema,
   updateProPlanSchema,
 } from '../pro-plan/dto/pro-plan.dto';
+import { NotificationTemplateService } from '../notifications/notification-template.service';
+import {
+  createNotificationTemplateSchema,
+  notificationTemplateQuerySchema,
+  updateNotificationTemplateSchema,
+} from '../notifications/dto/notification-template.dto';
 
 @Controller('console')
 @UseGuards(ConsoleEnabledGuard)
@@ -70,6 +77,8 @@ export class ConsoleController {
     private readonly userFeedbackService: UserFeedbackService,
     private readonly proPlanService: ProPlanService,
     private readonly configService: ConfigService<Env, true>,
+    @Optional()
+    private readonly notificationTemplateService?: NotificationTemplateService,
   ) {}
 
 
@@ -231,6 +240,63 @@ export class ConsoleController {
   @Get('api/notifications')
   async getNotificationOpsSummary() {
     return this.consoleService.getNotificationOpsSummary();
+  }
+
+  // ==========================================
+  // NOTIFICATION TEMPLATES CONSOLE ENDPOINTS
+  // ==========================================
+
+  private requireTemplateService(): NotificationTemplateService {
+    if (!this.notificationTemplateService) {
+      throw new BadRequestException('NotificationTemplateService is unavailable');
+    }
+    return this.notificationTemplateService;
+  }
+
+  @Get('api/notification-templates')
+  async listNotificationTemplates(@Query() query: Record<string, unknown>) {
+    const validated = notificationTemplateQuerySchema.parse(query);
+    return this.requireTemplateService().listTemplates(validated);
+  }
+
+  @Post('api/notification-templates')
+  async createNotificationTemplate(@Body() body: Record<string, unknown>) {
+    const validated = createNotificationTemplateSchema.parse(body);
+    return this.requireTemplateService().createTemplate(validated);
+  }
+
+  @Get('api/notification-templates/:id')
+  async getNotificationTemplateDetail(@Param('id', ParseUUIDPipe) id: string) {
+    return this.requireTemplateService().getTemplateById(id);
+  }
+
+  @Patch('api/notification-templates/:id')
+  async updateNotificationTemplate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const validated = updateNotificationTemplateSchema.parse(body);
+    return this.requireTemplateService().updateTemplate(id, validated);
+  }
+
+  @Post('api/notification-templates/:id/publish')
+  async publishNotificationTemplate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.requireTemplateService().publishTemplate(id);
+  }
+
+  @Post('api/notification-templates/:id/unpublish')
+  async unpublishNotificationTemplate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.requireTemplateService().unpublishTemplate(id);
+  }
+
+  @Post('api/notification-templates/:id/reset')
+  async resetNotificationTemplate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.requireTemplateService().resetToDefault(id);
+  }
+
+  @Delete('api/notification-templates/:id')
+  async deleteNotificationTemplate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.requireTemplateService().deleteTemplate(id);
   }
 
   /**

@@ -14,6 +14,7 @@ import { NotificationOrchestratorService } from './notification-orchestrator.ser
 import { NotificationController } from './notification.controller';
 import { NotificationRepository } from './notification.repository';
 import { NotificationService } from './notification.service';
+import { NotificationTemplateService } from './notification-template.service';
 
 import { AuthModule } from '../auth/auth.module';
 
@@ -34,12 +35,14 @@ import { AuthModule } from '../auth/auth.module';
     NotificationRepository,
     NotificationEventGenerator,
     NotificationService,
+    NotificationTemplateService,
     NotificationOrchestratorService,
   ],
   exports: [
     NotificationRepository,
     NotificationEventGenerator,
     NotificationService,
+    NotificationTemplateService,
     NotificationOrchestratorService,
     NotificationDeliveryService,
     NotificationDeliveryRetryPolicy,
