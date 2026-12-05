@@ -1298,6 +1298,8 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
     await clearStickyProxyCache();
     delete process.env.ALLOTMENT_PROXY_URLS;
     delete process.env.ALLOTMENT_PROXY_URL;
+    delete process.env.BIGSHARE_BASE_URL;
+    delete process.env.BIGSHARE_PROXY_TOKEN;
   });
 
   it('1. should declare correct metadata and identifier support', () => {
@@ -1570,5 +1572,57 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
       new Date(),
     );
     expect(resHtml.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
+  });
+
+  it('12. should send x-proxy-token only to configured BIGSHARE_BASE_URL and skip default servers when it succeeds', async () => {
+    process.env.BIGSHARE_BASE_URL =
+      'https://bigshare-proxy.ipovault.workers.dev/';
+    process.env.BIGSHARE_PROXY_TOKEN = 'secret-proxy-tok';
+
+    const calls: Array<{ url: string; token?: string }> = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        const urlStr = String(url);
+        calls.push({ url: urlStr, token: headers['x-proxy-token'] });
+
+        if (urlStr.endsWith('/ipo_status.html')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () =>
+              '<select id="ddlCompany"><option value="9055">MATANGI RUBBER LIMITED</option></select>',
+          } as unknown as Response);
+        }
+
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              d: { Status: 'NOTFOUND', Message: 'No data found' },
+            }),
+        } as unknown as Response);
+      });
+
+    const res = await adapter.checkAllotment({
+      ipoId: '422315a3-5bed-47a0-a9d2-1d9e7095a534',
+      companyName: 'Matangi Rubber Limited',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+    });
+
+    expect(res.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+    expect(calls).toEqual([
+      {
+        url: 'https://bigshare-proxy.ipovault.workers.dev/ipo_status.html',
+        token: 'secret-proxy-tok',
+      },
+      {
+        url: 'https://bigshare-proxy.ipovault.workers.dev/Data.aspx/FetchIpodetails',
+        token: 'secret-proxy-tok',
+      },
+    ]);
   });
 });

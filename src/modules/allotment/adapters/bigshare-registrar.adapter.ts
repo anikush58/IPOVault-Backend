@@ -196,7 +196,10 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
       }
     }
 
-    const configuredBase = process.env.BIGSHARE_BASE_URL?.trim();
+    const configuredBase = process.env.BIGSHARE_BASE_URL?.trim().replace(
+      /\/+$/,
+      '',
+    );
     const servers = configuredBase
       ? [configuredBase, ...DEFAULT_BIGSHARE_SERVERS]
       : DEFAULT_BIGSHARE_SERVERS;
@@ -224,6 +227,7 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
               Accept:
                 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
               Referer: `${server}/`,
+              ...this.buildProxyHeaders(server, configuredBase),
             },
           },
         );
@@ -254,6 +258,10 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
           if (!allOptionsMap.has(opt.code)) {
             allOptionsMap.set(opt.code, opt);
           }
+        }
+
+        if (configuredBase && server === configuredBase && options.length > 0) {
+          break;
         }
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
@@ -325,16 +333,39 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     return options;
   }
 
+  private buildProxyHeaders(
+    serverUrl: string,
+    configuredBase?: string,
+  ): Record<string, string> {
+    const cleanBase =
+      configuredBase ??
+      process.env.BIGSHARE_BASE_URL?.trim().replace(/\/+$/, '');
+    const proxyToken = process.env.BIGSHARE_PROXY_TOKEN?.trim();
+    if (
+      !cleanBase ||
+      !proxyToken ||
+      serverUrl.replace(/\/+$/, '') !== cleanBase
+    ) {
+      return {};
+    }
+    return { 'x-proxy-token': proxyToken };
+  }
+
   private async queryBigshare(
     request: CheckAllotmentRequest,
     companyCode: string,
     targetServerUrl?: string,
   ): Promise<NormalizedAllotmentResult> {
     const checkedAt = new Date();
-    const serverUrl =
+    const configuredBase = process.env.BIGSHARE_BASE_URL?.trim().replace(
+      /\/+$/,
+      '',
+    );
+    const serverUrl = (
       targetServerUrl ||
-      process.env.BIGSHARE_BASE_URL ||
-      'https://ipo1.bigshareonline.com';
+      configuredBase ||
+      'https://ipo1.bigshareonline.com'
+    ).replace(/\/+$/, '');
     const pageUrl = `${serverUrl}/ipo_status.html`;
     const fetchUrl = `${serverUrl}/Data.aspx/FetchIpodetails`;
 
@@ -384,6 +415,7 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         'X-Requested-With': 'XMLHttpRequest',
         Origin: serverUrl,
         Referer: pageUrl,
+        ...this.buildProxyHeaders(serverUrl, configuredBase),
       },
       body: JSON.stringify(payload),
     });

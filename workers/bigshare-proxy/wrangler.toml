@@ -1,0 +1,7 @@
+name = "bigshare-proxy"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[vars]
+# Configure PROXY_SECRET as a secret in Cloudflare Dashboard or via:
+#   npx wrangler secret put PROXY_SECRET
