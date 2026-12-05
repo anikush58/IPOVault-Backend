@@ -128,6 +128,13 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('429')) {
+        return this.createErrorResult(
+          request,
+          AllotmentStatus.RATE_LIMITED,
+          `Skyline company list rate limited: ${msg}`,
+        );
+      }
       return this.createErrorResult(
         request,
         AllotmentStatus.SOURCE_UNAVAILABLE,
@@ -249,6 +256,24 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
         body: `company=${encodeURIComponent(companyCode)}`,
       },
     );
+
+    if (initResponse.status === 429) {
+      return {
+        status: AllotmentStatus.RATE_LIMITED,
+        sourceCode: this.code,
+        checkedAt: new Date(),
+        errorMessage: 'Skyline rate limit exceeded during session init',
+      };
+    }
+
+    if (!initResponse.ok) {
+      return {
+        status: AllotmentStatus.SOURCE_UNAVAILABLE,
+        sourceCode: this.code,
+        checkedAt: new Date(),
+        errorMessage: `Skyline session init returned HTTP status ${initResponse.status}`,
+      };
+    }
 
     const initHtml = await initResponse.text();
     const csrfMatch =

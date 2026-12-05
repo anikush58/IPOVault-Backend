@@ -654,6 +654,22 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
       }),
     );
   });
+
+  it('19. should safely handle NaN share strings and null array elements without crashing', () => {
+    const resNaN = adapter.normalizeKfinResponse({
+      All_Shares: 'N/A',
+      App_Shares: '-',
+      Name: 'SAFE USER',
+    });
+    expect(resNaN.status).toBe(AllotmentStatus.NOT_ALLOTTED);
+    expect(resNaN.sharesAllotted).toBe(0);
+    expect(Number.isNaN(resNaN.sharesAllotted)).toBe(false);
+
+    const resNullArr = adapter.normalizeKfinResponse([
+      null as unknown as Record<string, unknown>,
+    ]);
+    expect(resNullArr.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
+  });
 });
 
 describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
@@ -1169,6 +1185,39 @@ describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
     expect(retryRes).toBe('30003');
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('16. should normalize non-numeric share strings to 0 instead of NaN and map GetDetails HTTP 429 to RATE_LIMITED', async () => {
+    const xmlRes = adapter.normalizeMufgResponse({
+      d: '<NewDataSet><Table><ALLOT>NIL</ALLOT><SHARES>-</SHARES><name>TEST</name></Table></NewDataSet>',
+    });
+    expect(xmlRes.status).toBe(AllotmentStatus.NOT_ALLOTTED);
+    expect(xmlRes.sharesAllotted).toBe(0);
+    expect(Number.isNaN(xmlRes.sharesAllotted)).toBe(false);
+
+    const jsonRes = adapter.normalizeMufgResponse({
+      allotted_shares: 'N/A',
+      applied_shares: 'INVALID',
+      name: 'TEST',
+    });
+    expect(jsonRes.status).toBe(AllotmentStatus.NOT_ALLOTTED);
+    expect(jsonRes.sharesAllotted).toBe(0);
+    expect(Number.isNaN(jsonRes.sharesAllotted)).toBe(false);
+
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+    } as unknown as Response);
+
+    const rateRes = await adapter.resolveRegistrarIpoCode({
+      ...mockRequest,
+      registrarIpoCode: undefined,
+      companyName: 'Rate Limited Co',
+    });
+    expect(typeof rateRes).toBe('object');
+    if (typeof rateRes !== 'string') {
+      expect(rateRes.status).toBe(AllotmentStatus.RATE_LIMITED);
+    }
+  });
 });
 
 describe('PurvaRegistrarAdapter Contract & Registry Tests', () => {
@@ -1624,5 +1673,22 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
         token: 'secret-proxy-tok',
       },
     ]);
+  });
+
+  it('13. should skip null/non-object items in Bigshare Records without throwing', () => {
+    const res = adapter.parseAllotmentResult(
+      JSON.stringify({
+        d: {
+          Records: [
+            null,
+            { Name: 'SAFE INVESTOR', ALLOTED: '100', APPLIED: '100' },
+          ],
+        },
+      }),
+      mockRequest,
+      new Date(),
+    );
+    expect(res.status).toBe(AllotmentStatus.ALLOTTED);
+    expect(res.sharesAllotted).toBe(100);
   });
 });

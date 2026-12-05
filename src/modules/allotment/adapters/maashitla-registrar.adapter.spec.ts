@@ -168,7 +168,9 @@ describe('MaashitlaRegistrarAdapter Production Contract Tests', () => {
     expect(result.status).toBe(AllotmentStatus.ALLOTTED);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(
-      expect.stringContaining('execute-api.ap-south-1.amazonaws.com/prod/check/spectraa-technology-solutions-limited'),
+      expect.stringContaining(
+        'execute-api.ap-south-1.amazonaws.com/prod/check/spectraa-technology-solutions-limited',
+      ),
       expect.anything(),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
@@ -495,5 +497,56 @@ describe('MaashitlaRegistrarAdapter Production Contract Tests', () => {
     expect(fetchCount).toBe(2);
 
     nowSpy.mockRestore();
+  });
+
+  it('21. should not cache empty list when all endpoints fail and should surface 429/403 + handle NaN/null safely', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 403,
+    } as unknown as Response);
+
+    const err403 = await adapter.resolveRegistrarIpoCode({
+      ipoId: 'maashitla-err-1',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+      companyName: 'Test Co',
+    });
+    expect(typeof err403).toBe('object');
+    if (typeof err403 !== 'string') {
+      expect(err403.status).toBe(AllotmentStatus.SOURCE_UNAVAILABLE);
+    }
+
+    fetchSpy.mockResolvedValue({
+      ok: false,
+      status: 429,
+    } as unknown as Response);
+
+    const err429 = await adapter.resolveRegistrarIpoCode({
+      ipoId: 'maashitla-err-2',
+      identifierType: AllotmentIdentifierType.PAN,
+      identifierValue: 'ABCDE1234F',
+      companyName: 'Test Co',
+    });
+    expect(typeof err429).toBe('object');
+    if (typeof err429 !== 'string') {
+      expect(err429.status).toBe(AllotmentStatus.RATE_LIMITED);
+    }
+
+    // Should have retried discovery (not cached empty [])
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
+
+    const nanRes = adapter.normalizeMaashitlaResponse({
+      name: 'SAFE',
+      shares_allotted: 'N/A',
+      shares_applied: '-',
+    });
+    expect(nanRes.status).toBe(AllotmentStatus.NOT_ALLOTTED);
+    expect(nanRes.sharesAllotted).toBe(0);
+    expect(Number.isNaN(nanRes.sharesAllotted)).toBe(false);
+
+    const nullItemRes = adapter.normalizeMaashitlaResponse([
+      null as unknown as Record<string, unknown>,
+    ]);
+    expect(nullItemRes.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
   });
 });

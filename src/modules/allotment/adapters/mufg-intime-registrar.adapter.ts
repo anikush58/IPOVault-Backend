@@ -354,9 +354,15 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
             continue;
           }
 
-          const allotted = Number(allotStr ?? 0);
-          const applied = Number(sharesStr ?? 0);
-          const price = priceStr ? Number(priceStr) : undefined;
+          const allotted = this.parseShareCount(allotStr);
+          const applied = this.parseShareCount(sharesStr);
+          const parsedPrice = priceStr ? Number(priceStr) : undefined;
+          const price =
+            parsedPrice !== undefined &&
+            Number.isFinite(parsedPrice) &&
+            parsedPrice > 0
+              ? parsedPrice
+              : undefined;
           const rawCategoryStr =
             rawCat !== undefined && rawCat !== null
               ? String(rawCat).trim()
@@ -559,15 +565,17 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       };
     }
 
-    const applied = Number(raw[appliedKey || ''] ?? 0);
-    const allotted = Number(raw[allottedKey || ''] ?? 0);
-    const price = Number(
+    const applied = this.parseShareCount(raw[appliedKey || '']);
+    const allotted = this.parseShareCount(raw[allottedKey || '']);
+    const parsedPrice = Number(
       raw.price ??
         raw.issue_price ??
         raw.allotmentPrice ??
         raw.offer_price ??
         0,
     );
+    const price =
+      Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0;
 
     let status: AllotmentStatus;
     if (allotted > 0) {
@@ -609,6 +617,14 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       return this.matchCompanyInList([...list], request, checkedAt);
     } catch (err: unknown) {
       if (err instanceof MufgCompanyListHttpError) {
+        if (err.status === 429) {
+          return {
+            status: AllotmentStatus.RATE_LIMITED,
+            sourceCode: this.code,
+            checkedAt,
+            errorMessage: err.message,
+          };
+        }
         return {
           status: AllotmentStatus.SOURCE_UNAVAILABLE,
           sourceCode: this.code,

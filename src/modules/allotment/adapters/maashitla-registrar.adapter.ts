@@ -337,6 +337,12 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           : [];
 
     const parseRecord = (obj: Record<string, unknown>) => {
+      if (!obj || typeof obj !== 'object') {
+        return {
+          errorStatus: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+          rawMsg: 'Invalid record in Maashitla response',
+        };
+      }
       const rawMsg = String(
         obj.detail || obj.error || obj.message || obj.msg || '',
       );
@@ -403,7 +409,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
         };
       }
 
-      const applied = Number(
+      const applied = this.parseShareCount(
         obj.shares_applied ??
           obj.sharesApplied ??
           obj.shares_app ??
@@ -412,10 +418,9 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           obj.shares_hold ??
           obj.app_shares ??
           obj.applied_qty ??
-          obj.no_of_shares_applied ??
-          0,
+          obj.no_of_shares_applied,
       );
-      const allotted = Number(
+      const allotted = this.parseShareCount(
         obj.shares_alloted ??
           obj.shares_allotted ??
           obj.sharesAllotted ??
@@ -425,8 +430,7 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           obj.alloted ??
           obj.allotted ??
           obj.allotted_qty ??
-          obj.no_of_shares_allotted ??
-          0,
+          obj.no_of_shares_allotted,
       );
 
       let status: AllotmentStatus;
@@ -624,6 +628,14 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       return this.matchCompanyInList(list, request, checkedAt);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('429')) {
+        return {
+          status: AllotmentStatus.RATE_LIMITED,
+          sourceCode: this.code,
+          checkedAt,
+          errorMessage: `Maashitla company list rate limited: ${msg}`,
+        };
+      }
       if (msg.includes('JSON') || msg.includes('parse')) {
         return {
           status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
@@ -675,13 +687,15 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     this.inFlightDiscovery = this.discoverCompanyListFromApi(request);
     try {
       const items = await this.inFlightDiscovery;
-      this.cachedCompanyList = { items, fetchedAt: Date.now() };
-      if (items.length > 0 && this.redisService?.isAvailable()) {
-        void this.redisService.setJson(
-          MAASHITLA_REDIS_COMPANY_LIST_KEY,
-          items,
-          this.CACHE_TTL_MS,
-        );
+      if (items.length > 0) {
+        this.cachedCompanyList = { items, fetchedAt: Date.now() };
+        if (this.redisService?.isAvailable()) {
+          void this.redisService.setJson(
+            MAASHITLA_REDIS_COMPANY_LIST_KEY,
+            items,
+            this.CACHE_TTL_MS,
+          );
+        }
       }
       return items;
     } finally {
@@ -701,6 +715,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     ];
     const validated: Array<{ code: string; name: string }> = [];
     const seen = new Set<string>();
+    let hadSuccessfulResponse = false;
+    let sawRateLimit = false;
+    let lastNon404Status: number | undefined;
+    let lastError: Error | undefined;
 
     for (const endpoint of endpoints) {
       try {
@@ -716,7 +734,15 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
           },
         });
 
-        if (!response.ok) continue;
+        if (!response.ok) {
+          if (response.status === 429) {
+            sawRateLimit = true;
+          }
+          if (response.status !== 404) {
+            lastNon404Status = response.status;
+          }
+          continue;
+        }
 
         let parsed: unknown;
         try {
@@ -724,6 +750,8 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
         } catch {
           continue;
         }
+
+        hadSuccessfulResponse = true;
 
         const rawList = Array.isArray(parsed)
           ? parsed
@@ -752,8 +780,22 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
             validated.push({ code: candidateCode, name });
           }
         }
-      } catch {
-        // Continue to next endpoint
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    if (!hadSuccessfulResponse && validated.length === 0) {
+      if (sawRateLimit) {
+        throw new Error('Maashitla company list returned HTTP 429');
+      }
+      if (lastNon404Status !== undefined) {
+        throw new Error(
+          `Maashitla company list endpoints returned HTTP ${lastNon404Status}`,
+        );
+      }
+      if (lastError) {
+        throw lastError;
       }
     }
 

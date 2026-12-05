@@ -387,6 +387,12 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
           : [];
 
     const parseRecord = (obj: Record<string, unknown>) => {
+      if (!obj || typeof obj !== 'object') {
+        return {
+          errorStatus: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+          rawMsg: 'Invalid record in KFintech response',
+        };
+      }
       const rawMsg = String(
         obj.error || obj.message || obj.msg || obj.detail || '',
       );
@@ -432,24 +438,22 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
         }
       }
 
-      const applied = Number(
+      const applied = this.parseShareCount(
         obj.App_Shares ??
           obj.applied_qty ??
           obj.app_qty ??
           obj.shares_applied ??
           obj.sharesApplied ??
           obj.applied ??
-          obj.All_Shares ??
-          0,
+          obj.All_Shares,
       );
-      const allotted = Number(
+      const allotted = this.parseShareCount(
         obj.All_Shares ??
           obj.allotted_qty ??
           obj.allot_qty ??
           obj.shares_allotted ??
           obj.sharesAllotted ??
-          obj.allotted ??
-          0,
+          obj.allotted,
       );
 
       let status: AllotmentStatus;

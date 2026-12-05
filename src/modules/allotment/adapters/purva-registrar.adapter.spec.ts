@@ -136,7 +136,9 @@ describe('PurvaRegistrarAdapter Production Contract Tests', () => {
     });
 
     it('should support PAN and APPLICATION_NUMBER identifiers', () => {
-      expect(adapter.supportsIdentifier(AllotmentIdentifierType.PAN)).toBe(true);
+      expect(adapter.supportsIdentifier(AllotmentIdentifierType.PAN)).toBe(
+        true,
+      );
       expect(
         adapter.supportsIdentifier(AllotmentIdentifierType.APPLICATION_NUMBER),
       ).toBe(true);
@@ -228,6 +230,54 @@ describe('PurvaRegistrarAdapter Production Contract Tests', () => {
       const html = '<html><body><div>Empty page</div></body></html>';
       const result = adapter.parseAllotmentResultHtml(html, now);
       expect(result.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+    });
+  });
+
+  describe('HTTP error & proxy hardening', () => {
+    afterEach(() => {
+      delete process.env.PURVA_BASE_URL;
+      delete process.env.PURVA_PROXY_TOKEN;
+    });
+
+    it('should fail fast on Step-1 429 or 403 and forward x-proxy-token to PURVA_BASE_URL', async () => {
+      const spy = jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers(),
+        text: async () => 'Too Many Requests',
+      } as unknown as Response);
+
+      const res429 = await adapter.checkAllotment(mockRequest);
+      expect(res429.status).toBe(AllotmentStatus.RATE_LIMITED);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      process.env.PURVA_BASE_URL = 'https://purva-proxy.ipovault.workers.dev/';
+      process.env.PURVA_PROXY_TOKEN = 'purva-secret';
+
+      const tokens: Array<string | undefined> = [];
+      spy.mockImplementation((_url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        tokens.push(headers['x-proxy-token']);
+        if (!init?.method || init.method === 'GET') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'set-cookie': 'csrftoken=abc; Path=/' }),
+            text: async () =>
+              '<input type="hidden" name="csrfmiddlewaretoken" value="tok123" />',
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => sampleHtmlTableAllotted,
+        } as unknown as Response);
+      });
+
+      const resOk = await adapter.checkAllotment(mockRequest);
+      expect(resOk.status).toBe(AllotmentStatus.ALLOTTED);
+      expect(tokens).toEqual(['purva-secret', 'purva-secret']);
     });
   });
 });

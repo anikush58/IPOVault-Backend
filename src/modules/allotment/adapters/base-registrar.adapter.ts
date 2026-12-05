@@ -121,6 +121,48 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
   }
 
   /**
+   * Returns `x-proxy-token` header only when targeting the configured proxy base URL,
+   * preventing secret leakage to upstream registrar servers.
+   */
+  protected buildProxyHeaders(
+    serverUrl: string,
+    configuredBase?: string,
+    proxyToken?: string,
+  ): Record<string, string> {
+    const cleanBase = configuredBase?.trim().replace(/\/+$/, '');
+    const cleanToken = proxyToken?.trim();
+    if (
+      !cleanBase ||
+      !cleanToken ||
+      serverUrl.replace(/\/+$/, '') !== cleanBase
+    ) {
+      return {};
+    }
+    return { 'x-proxy-token': cleanToken };
+  }
+
+  /**
+   * Parses an upstream share count safely into a finite non-negative integer,
+   * preventing NaN or Infinity from leaking into normalized results or Prisma.
+   */
+  protected parseShareCount(value: unknown, fallback = 0): number {
+    if (typeof value === 'number') {
+      return Number.isFinite(value) && value >= 0
+        ? Math.trunc(value)
+        : fallback;
+    }
+    if (typeof value === 'string') {
+      const cleaned = value.replace(/,/g, '').trim();
+      if (!cleaned) return fallback;
+      const parsed = Number(cleaned);
+      return Number.isFinite(parsed) && parsed >= 0
+        ? Math.trunc(parsed)
+        : fallback;
+    }
+    return fallback;
+  }
+
+  /**
    * Helper to format a safe fallback result when an adapter encounters external failures.
    */
   protected createErrorResult(

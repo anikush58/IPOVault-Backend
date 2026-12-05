@@ -129,6 +129,13 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('429')) {
+        return this.createErrorResult(
+          request,
+          AllotmentStatus.RATE_LIMITED,
+          `Purva Sharegistry company list rate limited: ${msg}`,
+        );
+      }
       return this.createErrorResult(
         request,
         AllotmentStatus.SOURCE_UNAVAILABLE,
@@ -160,7 +167,9 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       }
     }
 
-    const baseUrl = process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
+    const baseUrl = (process.env.PURVA_BASE_URL || 'https://www.purvashare.com')
+      .trim()
+      .replace(/\/+$/, '');
     const response = await this.fetchWithRetry(
       `${baseUrl}/investor-service/ipo-query`,
       {
@@ -168,6 +177,11 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
         dispatcher: this.createStickyDispatcher(request),
         headers: {
           Referer: `${baseUrl}/`,
+          ...this.buildProxyHeaders(
+            baseUrl,
+            process.env.PURVA_BASE_URL,
+            process.env.PURVA_PROXY_TOKEN,
+          ),
         },
       },
     );
@@ -235,8 +249,15 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     companyCode: string,
   ): Promise<NormalizedAllotmentResult> {
-    const baseUrl = process.env.PURVA_BASE_URL || 'https://www.purvashare.com';
+    const baseUrl = (process.env.PURVA_BASE_URL || 'https://www.purvashare.com')
+      .trim()
+      .replace(/\/+$/, '');
     const targetUrl = `${baseUrl}/investor-service/ipo-query`;
+    const proxyHeaders = this.buildProxyHeaders(
+      baseUrl,
+      process.env.PURVA_BASE_URL,
+      process.env.PURVA_PROXY_TOKEN,
+    );
     // Pin a single sticky proxy IP across Step 1 (CSRF GET), Step 2 (POST), and Step 3 (PRG redirect GET)
     const dispatcher = this.createStickyDispatcher(request);
 
@@ -246,8 +267,28 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       dispatcher,
       headers: {
         Referer: `${baseUrl}/`,
+        ...proxyHeaders,
       },
     });
+
+    if (initResponse.status === 429) {
+      return {
+        status: AllotmentStatus.RATE_LIMITED,
+        sourceCode: this.code,
+        checkedAt: new Date(),
+        errorMessage:
+          'Purva Sharegistry rate limit exceeded during session init',
+      };
+    }
+
+    if (!initResponse.ok) {
+      return {
+        status: AllotmentStatus.SOURCE_UNAVAILABLE,
+        sourceCode: this.code,
+        checkedAt: new Date(),
+        errorMessage: `Purva Sharegistry session init returned HTTP status ${initResponse.status}`,
+      };
+    }
 
     const initHtml = await initResponse.text();
     const csrfMatch =
@@ -280,6 +321,7 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       'Content-Type': 'application/x-www-form-urlencoded',
       Origin: baseUrl,
       Referer: targetUrl,
+      ...proxyHeaders,
     };
     if (cookieHeader) {
       postHeaders['Cookie'] = cookieHeader;
@@ -361,9 +403,19 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
         dispatcher,
         headers: {
           Referer: targetUrl,
+          ...proxyHeaders,
           ...(combinedCookies ? { Cookie: combinedCookies } : {}),
         },
       });
+
+      if (redirectResponse.status === 429) {
+        return {
+          status: AllotmentStatus.RATE_LIMITED,
+          sourceCode: this.code,
+          checkedAt,
+          errorMessage: 'Purva Sharegistry rate limit exceeded',
+        };
+      }
 
       if (!redirectResponse.ok) {
         return {

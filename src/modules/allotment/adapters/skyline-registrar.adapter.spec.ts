@@ -129,13 +129,25 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
   it('1. should parse company options from HTML select dropdown', () => {
     const options = adapter.parseCompanyOptions(sampleDropdownHtml);
     expect(options).toHaveLength(3);
-    expect(options[0]).toEqual({ code: '3418', name: 'ACETECH E-COMMERCE LIMITED' });
-    expect(options[1]).toEqual({ code: '4175', name: 'AEGEUS TECHNOLOGIES LIMITED' });
-    expect(options[2]).toEqual({ code: '3460', name: 'HIGHNESS MICROELECTRONICS LIMITED' });
+    expect(options[0]).toEqual({
+      code: '3418',
+      name: 'ACETECH E-COMMERCE LIMITED',
+    });
+    expect(options[1]).toEqual({
+      code: '4175',
+      name: 'AEGEUS TECHNOLOGIES LIMITED',
+    });
+    expect(options[2]).toEqual({
+      code: '3460',
+      name: 'HIGHNESS MICROELECTRONICS LIMITED',
+    });
   });
 
   it('2. should normalize ALLOTTED result from table HTML', () => {
-    const result = adapter.parseAllotmentResultHtml(sampleHtmlTableAllotted, new Date());
+    const result = adapter.parseAllotmentResultHtml(
+      sampleHtmlTableAllotted,
+      new Date(),
+    );
     expect(result.status).toBe(AllotmentStatus.ALLOTTED);
     expect(result.sharesApplied).toBe(1200);
     expect(result.sharesAllotted).toBe(1200);
@@ -145,7 +157,10 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('3. should normalize PARTIALLY_ALLOTTED result from table HTML', () => {
-    const result = adapter.parseAllotmentResultHtml(sampleHtmlTablePartial, new Date());
+    const result = adapter.parseAllotmentResultHtml(
+      sampleHtmlTablePartial,
+      new Date(),
+    );
     expect(result.status).toBe(AllotmentStatus.PARTIALLY_ALLOTTED);
     expect(result.sharesApplied).toBe(2000);
     expect(result.sharesAllotted).toBe(1000);
@@ -153,14 +168,20 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
   });
 
   it('4. should normalize NOT_ALLOTTED result from table HTML', () => {
-    const result = adapter.parseAllotmentResultHtml(sampleHtmlTableNotAllotted, new Date());
+    const result = adapter.parseAllotmentResultHtml(
+      sampleHtmlTableNotAllotted,
+      new Date(),
+    );
     expect(result.status).toBe(AllotmentStatus.NOT_ALLOTTED);
     expect(result.sharesApplied).toBe(1000);
     expect(result.sharesAllotted).toBe(0);
   });
 
   it('5. should normalize empty result HTML to APPLICATION_NOT_FOUND', () => {
-    const result = adapter.parseAllotmentResultHtml(sampleHtmlNotFound, new Date());
+    const result = adapter.parseAllotmentResultHtml(
+      sampleHtmlNotFound,
+      new Date(),
+    );
     expect(result.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
     expect(result.sourceCode).toBe('SKYLINE');
   });
@@ -176,7 +197,8 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
           status: 200,
           statusText: 'OK',
           headers: new Headers({ 'set-cookie': 'PHPSESSID=dummy123; path=/' }),
-          text: async () => `<input type="hidden" name="csrf_token" value="test-token-123" />`,
+          text: async () =>
+            `<input type="hidden" name="csrf_token" value="test-token-123" />`,
         } as Response);
       }
       // Step 2: Search submission
@@ -248,7 +270,36 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
 
   it('10. should support PAN, APPLICATION_NUMBER, and DP_CLIENT_ID identifier types', () => {
     expect(adapter.supportsIdentifier(AllotmentIdentifierType.PAN)).toBe(true);
-    expect(adapter.supportsIdentifier(AllotmentIdentifierType.APPLICATION_NUMBER)).toBe(true);
-    expect(adapter.supportsIdentifier(AllotmentIdentifierType.DP_CLIENT_ID)).toBe(true);
+    expect(
+      adapter.supportsIdentifier(AllotmentIdentifierType.APPLICATION_NUMBER),
+    ).toBe(true);
+    expect(
+      adapter.supportsIdentifier(AllotmentIdentifierType.DP_CLIENT_ID),
+    ).toBe(true);
+  });
+
+  it('11. should fail fast with RATE_LIMITED or SOURCE_UNAVAILABLE if Step-1 CSRF init returns 429 or 403', async () => {
+    const spy = jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: new Headers(),
+      text: async () => 'Too Many Requests',
+    } as unknown as Response);
+
+    const res429 = await adapter.checkAllotment(mockRequest);
+    expect(res429.status).toBe(AllotmentStatus.RATE_LIMITED);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    spy.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: new Headers(),
+      text: async () => 'Forbidden',
+    } as unknown as Response);
+
+    const res403 = await adapter.checkAllotment(mockRequest);
+    expect(res403.status).toBe(AllotmentStatus.SOURCE_UNAVAILABLE);
+    expect(res403.errorMessage).toContain('403');
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });

@@ -227,7 +227,11 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
               Accept:
                 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
               Referer: `${server}/`,
-              ...this.buildProxyHeaders(server, configuredBase),
+              ...this.buildProxyHeaders(
+                server,
+                configuredBase,
+                process.env.BIGSHARE_PROXY_TOKEN,
+              ),
             },
           },
         );
@@ -333,24 +337,6 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     return options;
   }
 
-  private buildProxyHeaders(
-    serverUrl: string,
-    configuredBase?: string,
-  ): Record<string, string> {
-    const cleanBase =
-      configuredBase ??
-      process.env.BIGSHARE_BASE_URL?.trim().replace(/\/+$/, '');
-    const proxyToken = process.env.BIGSHARE_PROXY_TOKEN?.trim();
-    if (
-      !cleanBase ||
-      !proxyToken ||
-      serverUrl.replace(/\/+$/, '') !== cleanBase
-    ) {
-      return {};
-    }
-    return { 'x-proxy-token': proxyToken };
-  }
-
   private async queryBigshare(
     request: CheckAllotmentRequest,
     companyCode: string,
@@ -415,7 +401,11 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         'X-Requested-With': 'XMLHttpRequest',
         Origin: serverUrl,
         Referer: pageUrl,
-        ...this.buildProxyHeaders(serverUrl, configuredBase),
+        ...this.buildProxyHeaders(
+          serverUrl,
+          configuredBase,
+          process.env.BIGSHARE_PROXY_TOKEN,
+        ),
       },
       body: JSON.stringify(payload),
     });
@@ -532,16 +522,13 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         if (Array.isArray(comp.Records) && comp.Records.length > 0) {
           const catResults: CategoryAllotmentResult[] = [];
           for (const rec of comp.Records) {
-            const recAllotted = parseInt(
-              String(
-                rec.ALLOTED ?? rec.ALLOTTED ?? rec.Alloted ?? rec.Allotted ?? 0,
-              ),
-              10,
+            if (!rec || typeof rec !== 'object') {
+              continue;
+            }
+            const recAllotted = this.parseShareCount(
+              rec.ALLOTED ?? rec.ALLOTTED ?? rec.Alloted ?? rec.Allotted,
             );
-            const recApplied = parseInt(
-              String(rec.APPLIED ?? rec.Applied ?? 0),
-              10,
-            );
+            const recApplied = this.parseShareCount(rec.APPLIED ?? rec.Applied);
             const rawCat =
               rec.Category ??
               rec.CATEGORY ??
@@ -569,20 +556,26 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
             });
           }
 
-          const deduped = deduplicateCategoryRecords(catResults);
-          const overall = deriveOverallAllotment(deduped);
-          const firstRec = comp.Records[0];
+          if (catResults.length > 0) {
+            const deduped = deduplicateCategoryRecords(catResults);
+            const overall = deriveOverallAllotment(deduped);
+            const firstRec = comp.Records.find(
+              (r: unknown) => r && typeof r === 'object',
+            ) as Record<string, unknown> | undefined;
 
-          return {
-            status: overall.status,
-            sharesAllotted: overall.sharesAllotted,
-            sharesApplied: overall.sharesApplied,
-            applicantName:
-              firstRec.Name?.trim() || firstRec.NAME?.trim() || applicantName,
-            sourceCode: this.code,
-            checkedAt,
-            categoryResults: deduped,
-          };
+            return {
+              status: overall.status,
+              sharesAllotted: overall.sharesAllotted,
+              sharesApplied: overall.sharesApplied,
+              applicantName:
+                (typeof firstRec?.Name === 'string' && firstRec.Name.trim()) ||
+                (typeof firstRec?.NAME === 'string' && firstRec.NAME.trim()) ||
+                applicantName,
+              sourceCode: this.code,
+              checkedAt,
+              categoryResults: deduped,
+            };
+          }
         }
 
         const rawCat =
