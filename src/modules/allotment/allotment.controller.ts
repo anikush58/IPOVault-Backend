@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -80,6 +81,7 @@ export class AllotmentController {
    */
   @Public()
   @Get('ipos/:id/availability')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
   async getIpoAllotmentAvailability(@Param('id') id: string) {
     return this.allotmentService.checkIpoAllotmentAvailability(id);
   }

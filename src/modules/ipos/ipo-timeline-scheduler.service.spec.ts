@@ -3539,5 +3539,84 @@ describe('IpoTimelineSchedulerService Unit Tests', () => {
         triggerAutoSpy.mockRestore();
       }
     });
+
+    it('preserves recent (<24h) manual Admin status overrides across date-driven transitions and bumps catalog sync version on updates', async () => {
+      const nowPastClose = createISTDateTime('2026-10-05', 18, 0, 0);
+      const bumpSpy = jest.fn();
+      const { IpoTimelineSchedulerService: SchedulerCls } = await import(
+        './ipo-timeline-scheduler.service'
+      );
+      prismaMock.ipoChangeEvent = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            ipoId: 'ipo-manual-override',
+            newValue: IpoStatus.OPEN,
+            detectedAt: createISTDateTime('2026-10-05', 17, 30, 0),
+          },
+        ]),
+      };
+
+      const svcWithSync = new SchedulerCls(
+        prismaMock as unknown as PrismaService,
+        resolverMock as unknown as RegistrarResolver,
+        notificationOrchestratorMock as any,
+        ipoGuruServiceMock as any,
+        allotmentJobServiceMock as any,
+        undefined,
+        undefined,
+        undefined,
+        { bumpVersion: bumpSpy } as any,
+      );
+
+      prismaMock.ipo.findMany.mockResolvedValue([
+        {
+          id: 'ipo-manual-override',
+          status: IpoStatus.OPEN,
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Manual Open Ltd', legalName: 'Manual Open Limited' },
+          lifecycleEvents: [
+            {
+              eventType: LifecycleEventType.CLOSE,
+              eventDate: new Date('2026-10-05T00:00:00.000Z'),
+              updatedAt: createISTDateTime('2026-10-01', 10, 0, 0),
+            },
+          ],
+          allotmentConfig: null,
+          sourceIdentities: [],
+          participants: [],
+        },
+        {
+          id: 'ipo-normal-close',
+          status: IpoStatus.CLOSING_TODAY,
+          allotmentResultAvailableAt: null,
+          company: { displayName: 'Normal Close Ltd', legalName: 'Normal Close Limited' },
+          lifecycleEvents: [
+            {
+              eventType: LifecycleEventType.CLOSE,
+              eventDate: new Date('2026-10-05T00:00:00.000Z'),
+              updatedAt: createISTDateTime('2026-10-01', 10, 0, 0),
+            },
+          ],
+          allotmentConfig: null,
+          sourceIdentities: [],
+          participants: [],
+        },
+      ]);
+
+      try {
+        const res = await svcWithSync.processTimelineTransitions(nowPastClose);
+        expect(res.closedCount).toBe(1);
+        expect(prismaMock.ipo.updateMany).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ id: 'ipo-manual-override' }),
+          }),
+        );
+        expect(bumpSpy).toHaveBeenCalledWith({
+          reason: 'scheduler:timeline-transitions',
+        });
+      } finally {
+        svcWithSync.onModuleDestroy();
+      }
+    });
   });
 });

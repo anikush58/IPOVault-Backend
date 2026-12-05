@@ -639,4 +639,67 @@ describe('IpoController API Endpoints', () => {
     expect(endMock).toHaveBeenCalledTimes(1);
     expect(jsonPayload).toBeNull();
   });
+
+  it('27. GET /ipos/:id emits ETag & 304 Not Modified and GET /ipos/sync-version reflects bumped catalog state', async () => {
+    const { IpoSyncVersionService } = await import('./ipo-sync-version.service');
+    const syncVersion = new IpoSyncVersionService();
+    const ctrlWithSync = new IpoController(service, syncVersion);
+
+    const headers: Record<string, string> = {};
+    let statusCode = 0;
+    let bodyPayload: any = null;
+    const endMock = jest.fn();
+    const resMock: any = {
+      setHeader: (k: string, v: string) => {
+        headers[k] = v;
+      },
+      status: (code: number) => {
+        statusCode = code;
+        return resMock;
+      },
+      json: (body: any) => {
+        bodyPayload = body;
+        return resMock;
+      },
+      end: endMock,
+    };
+
+    await ctrlWithSync.getById(
+      { id: '11111111-1111-1111-1111-111111111111' },
+      { headers: {} } as any,
+      resMock,
+    );
+    expect(statusCode).toBe(200);
+    expect(headers['ETag']).toMatch(/^"[a-f0-9]{64}"$/);
+    expect(headers['Cache-Control']).toBe('no-cache');
+    expect(bodyPayload?.data?.id).toBe('11111111-1111-1111-1111-111111111111');
+
+    const etag1 = headers['ETag'];
+    statusCode = 0;
+    bodyPayload = null;
+    await ctrlWithSync.getById(
+      { id: '11111111-1111-1111-1111-111111111111' },
+      { headers: { 'if-none-match': etag1 } } as any,
+      resMock,
+    );
+    expect(statusCode).toBe(304);
+    expect(endMock).toHaveBeenCalledTimes(1);
+
+    const v1 = await ctrlWithSync.getSyncVersion();
+    const events: any[] = [];
+    const unsub = syncVersion.subscribe((evt) => events.push(evt));
+    syncVersion.bumpVersion({
+      ipoId: '11111111-1111-1111-1111-111111111111',
+      status: 'CLOSED',
+      reason: 'admin:update-ipo',
+    });
+    unsub();
+
+    const v2 = await ctrlWithSync.getSyncVersion();
+    expect(v2.version).toBeGreaterThan(v1.version);
+    expect(v2.reason).toBe('admin:update-ipo');
+    expect(events).toHaveLength(1);
+    expect(events[0].status).toBe('CLOSED');
+    syncVersion.onModuleDestroy();
+  });
 });

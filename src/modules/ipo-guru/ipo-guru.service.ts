@@ -21,6 +21,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { Env } from '../../config/env';
 import { AdminValidationService } from '../admin/admin-validation.service';
 import { deriveIpoStatus } from '../ipos/ipo-lifecycle.policy';
+import { IpoSyncVersionService } from '../ipos/ipo-sync-version.service';
 import {
   IpoFieldDiff,
   IpoGuruFetchResult,
@@ -68,6 +69,8 @@ export class IpoGuruService {
     private readonly prisma: PrismaService,
     @Optional()
     adminValidationService?: AdminValidationService,
+    @Optional()
+    private readonly ipoSyncVersion?: IpoSyncVersionService,
   ) {
     this.validationService = adminValidationService ?? new AdminValidationService();
   }
@@ -724,6 +727,10 @@ export class IpoGuruService {
     this.logger.log(
       `IPO Guru sync finished: ${summary.matchedUpdated} updated, ${summary.newlyCreated} created, ${summary.skipped} skipped, ${summary.errorCount} errors`,
     );
+
+    if (summary.insertedCount > 0 || summary.updatedCount > 0) {
+      this.ipoSyncVersion?.bumpVersion({ reason: 'ipo-guru:sync' });
+    }
 
     // Persist Sync Activity Run & Log Items
     const completedAt = new Date();

@@ -13,6 +13,7 @@ import { HealthModule } from './health/health.module';
 import { CompaniesModule } from './modules/companies/companies.module';
 import { DiscoveryModule } from './modules/discovery/discovery.module';
 import { IposModule } from './modules/ipos/ipos.module';
+import { IpoSyncModule } from './modules/ipos/ipo-sync.module';
 import { SourcesModule } from './modules/sources/sources.module';
 import { AllotmentModule } from './modules/allotment/allotment.module';
 import { UserModule } from './modules/user/user.module';
@@ -40,6 +41,7 @@ import { ProPlanModule } from './modules/pro-plan/pro-plan.module';
     }),
     DatabaseModule,
     RedisModule,
+    IpoSyncModule,
     EmailModule,
     AuthModule,
     CompaniesModule,

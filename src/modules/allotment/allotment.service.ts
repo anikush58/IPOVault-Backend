@@ -11,6 +11,7 @@ import {
   PROTECTED_TIMELINE_STATUSES,
   recordStatusChangeAudit,
 } from '../ipos/ipo-lifecycle.policy';
+import { IpoSyncVersionService } from '../ipos/ipo-sync-version.service';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { PrismaService } from '../../database/prisma.service';
@@ -71,6 +72,7 @@ export class AllotmentService {
     @Optional()
     @Inject(forwardRef(() => AutoAllotmentDispatcherService))
     private readonly autoAllotmentDispatcher?: AutoAllotmentDispatcherService,
+    @Optional() private readonly ipoSyncVersion?: IpoSyncVersionService,
   ) {
     this.registry.register(this.kfinAdapter);
     this.registry.register(this.mufgIntimeAdapter);
@@ -239,6 +241,10 @@ export class AllotmentService {
                 this.logger.log(
                   `[Allotment] Backfilled allotmentResultAvailableAt via checkAllotment for ${ipo.status} IPO '${request.ipoId}'`,
                 );
+                this.ipoSyncVersion?.bumpVersion({
+                  ipoId: request.ipoId,
+                  reason: 'allotment:backfill',
+                });
               }
             }
           } else {
@@ -265,6 +271,11 @@ export class AllotmentService {
                 toStatus: IpoStatus.ALLOTMENT_COMPLETED,
                 sourceCode: adapter.code,
                 sourceReference: `allotment:check:${adapter.code}`,
+              });
+              this.ipoSyncVersion?.bumpVersion({
+                ipoId: request.ipoId,
+                status: IpoStatus.ALLOTMENT_COMPLETED,
+                reason: 'allotment:check',
               });
               this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
                 request.ipoId,
@@ -662,6 +673,11 @@ export class AllotmentService {
           this.autoAllotmentDispatcher?.dispatchAllotmentOutAndAutoChecks(
             ipo.id,
           );
+          this.ipoSyncVersion?.bumpVersion({
+            ipoId: ipo.id,
+            status: IpoStatus.ALLOTMENT_COMPLETED,
+            reason: 'allotment:availability-probe',
+          });
 
           return {
             available: true,

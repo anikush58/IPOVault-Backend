@@ -1298,6 +1298,52 @@ describe('AdminIpoService & AdminValidationService', () => {
         data: { allotmentResultAvailableAt: expect.any(Date) },
       });
     });
+
+    it('clears allotmentResultAvailableAt, records STATUS_CHANGED audit, and bumps catalog sync version on manual status revert', async () => {
+      const { AdminIpoService } = await import('./admin-ipo.service');
+      const syncVersionMock = { bumpVersion: jest.fn() };
+      const svcWithSync = new AdminIpoService(
+        mockPrisma as any,
+        (adminIpoService as any).validationService,
+        (adminIpoService as any).provenanceResolver,
+        syncVersionMock as any,
+      );
+
+      mockPrisma.ipo.findMany = jest
+        .fn()
+        .mockResolvedValue([
+          { id: 'ipo-rev-1', status: IpoStatus.ALLOTMENT_COMPLETED },
+        ]);
+      mockPrisma.ipoChangeEvent = {
+        ...mockPrisma.ipoChangeEvent,
+        create: jest.fn().mockResolvedValue({ id: 'chg-1' }),
+      };
+
+      await svcWithSync.bulkUpdateStatus(
+        ['ipo-rev-1'],
+        IpoStatus.ALLOTMENT_PENDING,
+      );
+
+      expect(mockPrisma.ipo.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['ipo-rev-1'] } },
+        data: {
+          status: IpoStatus.ALLOTMENT_PENDING,
+          allotmentResultAvailableAt: null,
+        },
+      });
+      expect(mockPrisma.ipoChangeEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          ipoId: 'ipo-rev-1',
+          oldValue: IpoStatus.ALLOTMENT_COMPLETED,
+          newValue: IpoStatus.ALLOTMENT_PENDING,
+          sourceReference: 'admin:bulk-update-status',
+        }),
+      });
+      expect(syncVersionMock.bumpVersion).toHaveBeenCalledWith({
+        status: IpoStatus.ALLOTMENT_PENDING,
+        reason: 'admin:bulk-update-status',
+      });
+    });
   });
 });
 

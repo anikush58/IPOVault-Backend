@@ -1,4 +1,16 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Optional,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 
 import { sendConditionalJson } from '../../common/http/etag.util';
@@ -22,10 +34,14 @@ import {
   verifyRefreshSchema,
 } from './ipo.dto';
 import { IpoService } from './ipo.service';
+import { IpoSyncVersionService } from './ipo-sync-version.service';
 
 @Controller('ipos')
 export class IpoController {
-  constructor(private readonly ipos: IpoService) {}
+  constructor(
+    private readonly ipos: IpoService,
+    @Optional() private readonly syncVersion?: IpoSyncVersionService,
+  ) {}
 
   private async respondListWithEtag(
     query: IpoListQuery,
@@ -36,6 +52,18 @@ export class IpoController {
     if (req && res) {
       sendConditionalJson(req, res, payload);
       return undefined as unknown as typeof payload;
+    }
+    return payload;
+  }
+
+  private respondObjectWithEtag<T>(
+    payload: T,
+    req?: Request,
+    res?: Response,
+  ): T {
+    if (req && res) {
+      sendConditionalJson(req, res, { data: payload });
+      return undefined as unknown as T;
     }
     return payload;
   }
@@ -142,16 +170,85 @@ export class IpoController {
   }
 
   /**
+   * GET /ipos/sync-version
+   *
+   * Ultra-lightweight monotonic catalog version check so clients with local caches
+   * can skip full catalog downloads unless something actually changed.
+   */
+  @Get('sync-version')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
+  async getSyncVersion() {
+    if (!this.syncVersion) {
+      return {
+        version: Date.now(),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return this.syncVersion.getVersionState();
+  }
+
+  /**
+   * GET /ipos/events
+   *
+   * Server-Sent Events (SSE) stream pushing instant catalog invalidation events
+   * whenever an admin update, allotment confirmation, timeline tick, or IPO Guru sync occurs.
+   */
+  @Get('events')
+  async streamEvents(@Req() req: Request, @Res() res: Response): Promise<void> {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (eventName: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const initial = this.syncVersion
+      ? await this.syncVersion.getVersionState()
+      : { version: Date.now(), updatedAt: new Date().toISOString() };
+    writeEvent('connected', initial);
+
+    const unsubscribe = this.syncVersion
+      ? this.syncVersion.subscribe((evt) => {
+          writeEvent('ipo_updated', evt);
+        })
+      : () => {};
+
+    const keepaliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 25_000);
+    if (typeof keepaliveTimer.unref === 'function') {
+      keepaliveTimer.unref();
+    }
+
+    req.on('close', () => {
+      clearInterval(keepaliveTimer);
+      unsubscribe();
+      if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  }
+
+  /**
    * GET /ipos/compare?ids=<id1>,<id2>
    *
    * Phase 26 — IPO Comparison API.
    * Read-only endpoint allowing side-by-side comparison of 2 to 5 canonical IPO records.
    */
   @Get('compare')
-  compare(
+  async compare(
     @Query(new ZodValidationPipe(ipoCompareQuerySchema)) query: IpoCompareQuery,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.compare(query);
+    const payload = await this.ipos.compare(query);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   /**
@@ -162,10 +259,13 @@ export class IpoController {
    * and lifecycle date metrics derived from canonical IPO data.
    */
   @Get(':id/analytics')
-  getAnalytics(
+  async getAnalytics(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getAnalytics(params.id);
+    const payload = await this.ipos.getAnalytics(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   /**
@@ -174,10 +274,13 @@ export class IpoController {
    * Phase 34.2 — Expose historical Grey Market Premium observations in chronological order.
    */
   @Get(':id/gmp-history')
-  getGmpHistory(
+  async getGmpHistory(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getGmpHistory(params.id);
+    const payload = await this.ipos.getGmpHistory(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   /**
@@ -186,24 +289,33 @@ export class IpoController {
    * Phase 34.2 — Expose historical category subscription observations in chronological order.
    */
   @Get(':id/subscription-history')
-  getSubscriptionHistory(
+  async getSubscriptionHistory(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getSubscriptionHistory(params.id);
+    const payload = await this.ipos.getSubscriptionHistory(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   @Get(':id/timeline')
-  getTimeline(
+  async getTimeline(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getTimeline(params.id);
+    const payload = await this.ipos.getTimeline(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   @Get(':id/sources')
-  getSources(
+  async getSources(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getSources(params.id);
+    const payload = await this.ipos.getSources(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   /**
@@ -215,11 +327,14 @@ export class IpoController {
    * and/or source code (?source=sebi).
    */
   @Get(':id/changes')
-  getChanges(
+  async getChanges(
     @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
     @Query(new ZodValidationPipe(ipoChangesQuerySchema)) query: IpoChangesQuery,
+    @Req() req?: Request,
+    @Res() res?: Response,
   ) {
-    return this.ipos.getChanges(params.id, query);
+    const payload = await this.ipos.getChanges(params.id, query);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 
   /**
@@ -346,7 +461,12 @@ export class IpoController {
   }
 
   @Get(':id')
-  getById(@Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam) {
-    return this.ipos.getById(params.id);
+  async getById(
+    @Param(new ZodValidationPipe(ipoIdParamSchema)) params: IpoIdParam,
+    @Req() req?: Request,
+    @Res() res?: Response,
+  ) {
+    const payload = await this.ipos.getById(params.id);
+    return this.respondObjectWithEtag(payload, req, res);
   }
 }

@@ -43,6 +43,7 @@ import {
   NormalizedAllotmentResult,
   sanitizeRegistrarIpoCode,
 } from '../allotment/allotment.types';
+import { IpoSyncVersionService } from './ipo-sync-version.service';
 
 import {
   addDaysToDateStr,
@@ -147,6 +148,8 @@ export class IpoTimelineSchedulerService
     private readonly redisService?: RedisService,
     @Optional()
     private readonly autoAllotmentDispatcher?: AutoAllotmentDispatcherService,
+    @Optional()
+    private readonly ipoSyncVersion?: IpoSyncVersionService,
   ) {
     const explicitStatePath = process.env.ALLOTMENT_BACKFILL_STATE_PATH?.trim();
     const isTestEnv = process.env.NODE_ENV === 'test';
@@ -348,12 +351,60 @@ export class IpoTimelineSchedulerService
       return summary;
     }
 
+    let extraMutationDetected = false;
+    const latestManualOverrideByIpo = new Map<
+      string,
+      { newValue: string | null; detectedAt: Date }
+    >();
+    if (typeof this.prisma.ipoChangeEvent?.findMany === 'function') {
+      try {
+        const recentOverrides = await this.prisma.ipoChangeEvent.findMany({
+          where: {
+            ipoId: { in: ipos.map((i) => i.id) },
+            changeType: 'STATUS_CHANGED',
+            sourceReference: {
+              in: ['admin:update-ipo', 'admin:bulk-update-status'],
+            },
+            detectedAt: {
+              gte: new Date(now.getTime() - 24 * 60 * 60 * 1000),
+            },
+          },
+          orderBy: { detectedAt: 'desc' },
+          select: { ipoId: true, newValue: true, detectedAt: true },
+        });
+        for (const evt of recentOverrides || []) {
+          if (!latestManualOverrideByIpo.has(evt.ipoId)) {
+            latestManualOverrideByIpo.set(evt.ipoId, {
+              newValue: evt.newValue,
+              detectedAt: evt.detectedAt,
+            });
+          }
+        }
+      } catch {
+        // Guard against lightweight mock prisma without ipoChangeEvent support
+      }
+    }
+
     for (const ipo of ipos) {
       if (PROTECTED_TIMELINE_STATUSES.has(ipo.status)) {
         continue;
       }
 
       let currentStatus = ipo.status;
+      const manualOverride = latestManualOverrideByIpo.get(ipo.id);
+      const latestLifecycleUpdatedMs = (ipo.lifecycleEvents || []).reduce(
+        (max, evt) => {
+          const updatedAt = (evt as { updatedAt?: Date | string }).updatedAt;
+          const t = updatedAt ? new Date(updatedAt).getTime() : 0;
+          return Number.isFinite(t) && t > max ? t : max;
+        },
+        0,
+      );
+      const hasActiveManualStatusOverride = Boolean(
+        manualOverride &&
+          manualOverride.newValue === currentStatus &&
+          manualOverride.detectedAt.getTime() >= latestLifecycleUpdatedMs,
+      );
 
       const eventsMap = new Map<LifecycleEventType, string>();
       for (const ev of ipo.lifecycleEvents ?? []) {
@@ -393,7 +444,11 @@ export class IpoTimelineSchedulerService
       // 1. UPCOMING -> OPEN / LIVE_NOW (at opening date 12:00 AM / 00:00:00 IST)
       // Notification triggers during daytime hours (>= 09:00 AM IST on openDate)
       // =========================================================================
-      if (currentStatus === IpoStatus.UPCOMING && openDateStr) {
+      if (
+        !hasActiveManualStatusOverride &&
+        currentStatus === IpoStatus.UPCOMING &&
+        openDateStr
+      ) {
         const openThreshold = createISTDateTime(openDateStr, 0, 0, 0);
         const closeDayStart = closeDateStr
           ? createISTDateTime(closeDateStr, 0, 0, 0)
@@ -440,6 +495,7 @@ export class IpoTimelineSchedulerService
       // Notification triggers during daytime hours (>= 09:00 AM IST on closeDate)
       // =========================================================================
       if (
+        !hasActiveManualStatusOverride &&
         (currentStatus === IpoStatus.OPEN || currentStatus === IpoStatus.UPCOMING) &&
         closeDateStr
       ) {
@@ -490,6 +546,7 @@ export class IpoTimelineSchedulerService
       // 3. CLOSING_TODAY / OPEN / UPCOMING -> CLOSED (at closing date 5:00 PM / 17:00:00 IST)
       // =========================================================================
       if (
+        !hasActiveManualStatusOverride &&
         (currentStatus === IpoStatus.OPEN ||
           currentStatus === IpoStatus.CLOSING_TODAY ||
           currentStatus === IpoStatus.UPCOMING) &&
@@ -539,11 +596,12 @@ export class IpoTimelineSchedulerService
       // Also advance OPEN / CLOSING_TODAY IPOs lacking a CLOSE date once BASIS_OF_ALLOTMENT arrives.
       // =========================================================================
       const canTransitionToAllotmentPending =
-        currentStatus === IpoStatus.CLOSED ||
-        (!closeDateStr &&
-          Boolean(allotmentDateStr) &&
-          (currentStatus === IpoStatus.OPEN ||
-            currentStatus === IpoStatus.CLOSING_TODAY));
+        !hasActiveManualStatusOverride &&
+        (currentStatus === IpoStatus.CLOSED ||
+          (!closeDateStr &&
+            Boolean(allotmentDateStr) &&
+            (currentStatus === IpoStatus.OPEN ||
+              currentStatus === IpoStatus.CLOSING_TODAY)));
 
       if (canTransitionToAllotmentPending) {
         let awaitedThreshold: Date | null = null;
@@ -787,6 +845,7 @@ export class IpoTimelineSchedulerService
       }
 
       if (
+        !hasActiveManualStatusOverride &&
         (currentStatus === IpoStatus.ALLOTMENT_COMPLETED ||
           currentStatus === IpoStatus.LISTING_PENDING) &&
         listingDateStr
@@ -821,6 +880,7 @@ export class IpoTimelineSchedulerService
           }
         }
       } else if (
+        !hasActiveManualStatusOverride &&
         (currentStatus === IpoStatus.CLOSED ||
           currentStatus === IpoStatus.ALLOTMENT_PENDING) &&
         listingDateStr
@@ -944,6 +1004,7 @@ export class IpoTimelineSchedulerService
                 data: { allotmentResultAvailableAt: now },
               });
               if (backfilled?.count > 0) {
+                extraMutationDetected = true;
                 this.logger.log(
                   `[Timeline Allotment Check] Backfilled allotmentResultAvailableAt for ${currentStatus} IPO '${ipo.company.displayName}' (${ipo.id}) on registrar '${checkDetail.adapterCode || 'UNKNOWN'}' (code: '${checkDetail.discoveredCode}')`,
                 );
@@ -993,6 +1054,21 @@ export class IpoTimelineSchedulerService
     }
 
     this.pruneTrackingMaps(ipos, now);
+
+    const hasSummaryMutation =
+      extraMutationDetected ||
+      summary.openedCount > 0 ||
+      summary.closingTodayCount > 0 ||
+      summary.closedCount > 0 ||
+      summary.allotmentAwaitedCount > 0 ||
+      summary.allotmentConfirmedCount > 0 ||
+      summary.listedCount > 0 ||
+      summary.listingPriceCount > 0;
+    if (hasSummaryMutation) {
+      this.ipoSyncVersion?.bumpVersion({
+        reason: 'scheduler:timeline-transitions',
+      });
+    }
 
     return summary;
   }
@@ -1879,6 +1955,12 @@ export class IpoTimelineSchedulerService
           allotmentOut: false,
         });
       }
+    }
+
+    if (totalUpdated > 0) {
+      this.ipoSyncVersion?.bumpVersion({
+        reason: 'scheduler:check-awaited-ipos',
+      });
     }
 
     return {
