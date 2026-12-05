@@ -670,6 +670,54 @@ describe('KfinRegistrarAdapter Production Contract Tests', () => {
     ]);
     expect(resNullArr.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
   });
+
+  it('20. should fail over to KFINTECH_FALLBACK_API_URL with x-proxy-token when primary returns HTTP 403', async () => {
+    process.env.KFINTECH_FALLBACK_API_URL =
+      'https://registrar-proxy.ipovault.workers.dev/kfintech-api/prod/api/query';
+    process.env.REGISTRAR_PROXY_TOKEN = 'shared-reg-tok';
+
+    const calls: Array<{ url: string; token?: string }> = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        const urlStr = String(url);
+        calls.push({ url: urlStr, token: headers['x-proxy-token'] });
+
+        if (urlStr.startsWith('https://0uz601ms56.execute-api')) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [
+            { All_Shares: 500, App_Shares: 500, Name: 'FAILOVER KFIN' },
+          ],
+        } as unknown as Response);
+      });
+
+    try {
+      const res = await adapter.checkAllotment(mockRequest);
+      expect(res.status).toBe(AllotmentStatus.ALLOTTED);
+      expect(res.sharesAllotted).toBe(500);
+      expect(calls).toEqual([
+        {
+          url: 'https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query?type=pan',
+          token: undefined,
+        },
+        {
+          url: 'https://registrar-proxy.ipovault.workers.dev/kfintech-api/prod/api/query?type=pan',
+          token: 'shared-reg-tok',
+        },
+      ]);
+    } finally {
+      delete process.env.KFINTECH_FALLBACK_API_URL;
+      delete process.env.REGISTRAR_PROXY_TOKEN;
+    }
+  });
 });
 
 describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
@@ -1218,6 +1266,63 @@ describe('MufgIntimeRegistrarAdapter Production Contract Tests', () => {
       expect(rateRes.status).toBe(AllotmentStatus.RATE_LIMITED);
     }
   });
+
+  it('17. should fail over full 2-step MUFG lookup to MUFG_INTIME_FALLBACK_BASE_URL when primary returns 403', async () => {
+    process.env.MUFG_INTIME_FALLBACK_BASE_URL =
+      'https://registrar-proxy.ipovault.workers.dev/mufg';
+    process.env.REGISTRAR_PROXY_TOKEN = 'shared-reg-tok';
+
+    const calls: Array<{ url: string; token?: string }> = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        const urlStr = String(url);
+        calls.push({ url: urlStr, token: headers['x-proxy-token'] });
+
+        if (urlStr.startsWith('https://in.mpms.mufg.com')) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('generateToken')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ d: '999999' }),
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ d: '<NewDataSet />' }),
+        } as unknown as Response);
+      });
+
+    try {
+      const res = await adapter.checkAllotment(mockRequest);
+      expect(res.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+      expect(calls).toEqual([
+        {
+          url: 'https://in.mpms.mufg.com/Initial_Offer/IPO.aspx/generateToken',
+          token: undefined,
+        },
+        {
+          url: 'https://registrar-proxy.ipovault.workers.dev/mufg/Initial_Offer/IPO.aspx/generateToken',
+          token: 'shared-reg-tok',
+        },
+        {
+          url: 'https://registrar-proxy.ipovault.workers.dev/mufg/Initial_Offer/IPO.aspx/SearchOnPan',
+          token: 'shared-reg-tok',
+        },
+      ]);
+    } finally {
+      delete process.env.MUFG_INTIME_FALLBACK_BASE_URL;
+      delete process.env.REGISTRAR_PROXY_TOKEN;
+    }
+  });
 });
 
 describe('PurvaRegistrarAdapter Contract & Registry Tests', () => {
@@ -1345,9 +1450,13 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await clearStickyProxyCache();
+    delete process.env.REGISTRAR_PROXY_TOKEN;
+    delete process.env.KFINTECH_FALLBACK_API_URL;
+    delete process.env.MUFG_INTIME_FALLBACK_BASE_URL;
     delete process.env.ALLOTMENT_PROXY_URLS;
     delete process.env.ALLOTMENT_PROXY_URL;
     delete process.env.BIGSHARE_BASE_URL;
+    delete process.env.BIGSHARE_FALLBACK_BASE_URL;
     delete process.env.BIGSHARE_PROXY_TOKEN;
   });
 
@@ -1690,5 +1799,39 @@ describe('BigshareRegistrarAdapter Contract & Response Parsing Tests', () => {
     );
     expect(res.status).toBe(AllotmentStatus.ALLOTTED);
     expect(res.sharesAllotted).toBe(100);
+  });
+
+  it('14. should fail over Bigshare FetchIpodetails to fallback server when BIGSHARE_BASE_URL returns 429', async () => {
+    process.env.BIGSHARE_BASE_URL =
+      'https://bigshare-proxy.ipovault.workers.dev';
+    process.env.BIGSHARE_PROXY_TOKEN = 'big-tok';
+
+    const urls: string[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation((url: unknown) => {
+      const urlStr = String(url);
+      urls.push(urlStr);
+      if (urlStr.startsWith('https://bigshare-proxy.ipovault.workers.dev')) {
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          text: async () => 'Too Many Requests',
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            d: { Status: 'NOTFOUND', Message: 'No data found' },
+          }),
+      } as unknown as Response);
+    });
+
+    const res = await adapter.checkAllotment(mockRequest);
+    expect(res.status).toBe(AllotmentStatus.APPLICATION_NOT_FOUND);
+    expect(urls).toEqual([
+      'https://bigshare-proxy.ipovault.workers.dev/Data.aspx/FetchIpodetails',
+      'https://ipo1.bigshareonline.com/Data.aspx/FetchIpodetails',
+    ]);
   });
 });

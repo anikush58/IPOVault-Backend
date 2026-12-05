@@ -161,10 +161,36 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     clientId: string,
   ): Promise<Record<string, unknown>> {
-    const baseHost =
+    const primaryHost =
       process.env.MUFG_INTIME_BASE_URL || 'https://in.mpms.mufg.com';
+    const fallbackHost = process.env.MUFG_INTIME_FALLBACK_BASE_URL;
+
+    return this.executeWithBaseFallback(
+      [primaryHost, fallbackHost],
+      (baseHost) =>
+        this.executeMufgTwoStep(request, clientId, baseHost, fallbackHost),
+      (res) => res?.status === 'RATE_LIMITED',
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] MUFG Intime lookup failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
+  }
+
+  private async executeMufgTwoStep(
+    request: CheckAllotmentRequest,
+    clientId: string,
+    baseHost: string,
+    fallbackHost?: string,
+  ): Promise<Record<string, unknown>> {
     // Pin a single sticky proxy IP across Step 1 (generateToken) and Step 3 (SearchOnPan)
     const dispatcher = this.createStickyDispatcher(request);
+    const proxyHeaders = this.buildProxyHeaders(
+      baseHost,
+      fallbackHost,
+      process.env.MUFG_INTIME_PROXY_TOKEN,
+    );
 
     // Step 1: generateToken
     const tokenUrl = `${baseHost}/Initial_Offer/IPO.aspx/generateToken`;
@@ -177,6 +203,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
         Origin: baseHost,
         Referer: `${baseHost}/Initial_Offer/public-issues.html`,
         'X-Requested-With': 'XMLHttpRequest',
+        ...proxyHeaders,
       },
       body: JSON.stringify({}),
     });
@@ -219,6 +246,7 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
       Origin: baseHost,
       Referer: `${baseHost}/Initial_Offer/public-issues.html`,
       'X-Requested-With': 'XMLHttpRequest',
+      ...proxyHeaders,
     };
 
     if (sessionId) {
@@ -694,39 +722,59 @@ export class MufgIntimeRegistrarAdapter extends BaseRegistrarAdapter {
   private async fetchAndCacheCompanyList(
     request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
   ): Promise<MufgCompanyListItem[]> {
-    const baseHost =
+    const primaryHost =
       process.env.MUFG_INTIME_BASE_URL || 'https://in.mpms.mufg.com';
-    const companyListUrl =
-      process.env.MUFG_INTIME_COMPANY_LIST_URL ||
-      `${baseHost}/Initial_Offer/IPO.aspx/GetDetails`;
+    const fallbackHost = process.env.MUFG_INTIME_FALLBACK_BASE_URL;
+    const explicitUrl = process.env.MUFG_INTIME_COMPANY_LIST_URL;
 
-    const response = await this.fetchWithRetry(companyListUrl, {
-      method: 'POST',
-      dispatcher: this.createStickyDispatcher(request),
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        Origin: baseHost,
-        Referer: `${baseHost}/Initial_Offer/public-issues.html`,
-        'X-Requested-With': 'XMLHttpRequest',
+    const list = await this.executeWithBaseFallback(
+      [primaryHost, fallbackHost],
+      async (baseHost) => {
+        const companyListUrl =
+          explicitUrl && baseHost === primaryHost.trim().replace(/\/+$/, '')
+            ? explicitUrl
+            : `${baseHost}/Initial_Offer/IPO.aspx/GetDetails`;
+
+        const response = await this.fetchWithRetry(companyListUrl, {
+          method: 'POST',
+          dispatcher: this.createStickyDispatcher(request),
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            Accept: 'application/json, text/javascript, */*; q=0.01',
+            Origin: baseHost,
+            Referer: `${baseHost}/Initial_Offer/public-issues.html`,
+            'X-Requested-With': 'XMLHttpRequest',
+            ...this.buildProxyHeaders(
+              baseHost,
+              fallbackHost,
+              process.env.MUFG_INTIME_PROXY_TOKEN,
+            ),
+          },
+          body: JSON.stringify({}),
+        });
+
+        if (!response.ok) {
+          throw new MufgCompanyListHttpError(response.status);
+        }
+
+        let rawJson: unknown;
+        try {
+          rawJson = await response.json();
+        } catch (parseErr: unknown) {
+          const msg =
+            parseErr instanceof Error ? parseErr.message : String(parseErr);
+          throw new Error(`Invalid JSON response: ${msg}`);
+        }
+
+        return this.parseCompanyListPayload(rawJson);
       },
-      body: JSON.stringify({}),
-    });
-
-    if (!response.ok) {
-      throw new MufgCompanyListHttpError(response.status);
-    }
-
-    let rawJson: unknown;
-    try {
-      rawJson = await response.json();
-    } catch (parseErr: unknown) {
-      const msg =
-        parseErr instanceof Error ? parseErr.message : String(parseErr);
-      throw new Error(`Invalid JSON response: ${msg}`);
-    }
-
-    const list = this.parseCompanyListPayload(rawJson);
+      () => false,
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] MUFG Intime company list failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
     if (list.length > 0) {
       this.cachedCompanyList = {
         items: list,

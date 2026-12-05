@@ -252,13 +252,34 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     clientId: string,
   ): Promise<NormalizedAllotmentResult> {
+    const primaryUrl =
+      process.env.KFINTECH_API_URL ||
+      'https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query';
+    const fallbackUrl = process.env.KFINTECH_FALLBACK_API_URL;
+
+    return this.executeWithBaseFallback(
+      [primaryUrl, fallbackUrl],
+      (baseUrl) =>
+        this.executeKfinGatewayQuery(request, clientId, baseUrl, fallbackUrl),
+      (res) => this.isFailoverResult(res),
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] KFintech query failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
+  }
+
+  private async executeKfinGatewayQuery(
+    request: CheckAllotmentRequest,
+    clientId: string,
+    baseUrl: string,
+    fallbackUrl?: string,
+  ): Promise<NormalizedAllotmentResult> {
     const masked = maskIdentifier(
       request.identifierValue,
       request.identifierType,
     );
-    const baseUrl =
-      process.env.KFINTECH_API_URL ||
-      'https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query';
 
     const queryType =
       request.identifierType === AllotmentIdentifierType.PAN
@@ -281,6 +302,11 @@ export class KfinRegistrarAdapter extends BaseRegistrarAdapter {
         Origin: 'https://ipostatus.kfintech.com',
         Referer: 'https://ipostatus.kfintech.com/',
         Accept: 'application/json, text/plain, */*',
+        ...this.buildProxyHeaders(
+          baseUrl,
+          fallbackUrl,
+          process.env.KFINTECH_PROXY_TOKEN,
+        ),
       },
     });
 

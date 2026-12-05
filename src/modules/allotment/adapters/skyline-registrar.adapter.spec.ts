@@ -302,4 +302,56 @@ describe('SkylineRegistrarAdapter Production Contract Tests', () => {
     expect(res403.errorMessage).toContain('403');
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  it('12. should fail over full 2-step Skyline check to SKYLINE_FALLBACK_BASE_URL when primary returns 403', async () => {
+    process.env.SKYLINE_FALLBACK_BASE_URL =
+      'https://registrar-proxy.ipovault.workers.dev/skyline';
+    process.env.REGISTRAR_PROXY_TOKEN = 'shared-reg-tok';
+
+    const calls: Array<{ url: string; token?: string }> = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        const urlStr = String(url);
+        calls.push({ url: urlStr, token: headers['x-proxy-token'] });
+
+        if (urlStr.startsWith('https://www.skylinerta.com')) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            headers: new Headers(),
+            text: async () => 'Forbidden',
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => sampleHtmlTableAllotted,
+        } as unknown as Response);
+      });
+
+    try {
+      const res = await adapter.checkAllotment(mockRequest);
+      expect(res.status).toBe(AllotmentStatus.ALLOTTED);
+      expect(calls).toEqual([
+        {
+          url: 'https://www.skylinerta.com/display_application.php',
+          token: undefined,
+        },
+        {
+          url: 'https://registrar-proxy.ipovault.workers.dev/skyline/display_application.php',
+          token: 'shared-reg-tok',
+        },
+        {
+          url: 'https://registrar-proxy.ipovault.workers.dev/skyline/display_application.php',
+          token: 'shared-reg-tok',
+        },
+      ]);
+    } finally {
+      delete process.env.SKYLINE_FALLBACK_BASE_URL;
+      delete process.env.REGISTRAR_PROXY_TOKEN;
+    }
+  });
 });

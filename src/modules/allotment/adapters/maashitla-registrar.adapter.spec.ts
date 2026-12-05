@@ -549,4 +549,55 @@ describe('MaashitlaRegistrarAdapter Production Contract Tests', () => {
     ]);
     expect(nullItemRes.status).toBe(AllotmentStatus.SOURCE_RESPONSE_INVALID);
   });
+
+  it('22. should fail over Maashitla company list discovery to MAASHITLA_FALLBACK_API_URL when primary returns 403', async () => {
+    process.env.MAASHITLA_FALLBACK_API_URL =
+      'https://registrar-proxy.ipovault.workers.dev/maashitla-api/api';
+    process.env.REGISTRAR_PROXY_TOKEN = 'shared-reg-tok';
+
+    const calls: Array<{ url: string; token?: string }> = [];
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url: unknown, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        const urlStr = String(url);
+        calls.push({ url: urlStr, token: headers['x-proxy-token'] });
+
+        if (urlStr.startsWith('https://api.maashitla.com')) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+          } as unknown as Response);
+        }
+        if (urlStr.includes('/company-directory')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              { company_slug: 'fallback-co', company_name: 'Fallback Co Ltd' },
+            ],
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+        } as unknown as Response);
+      });
+
+    try {
+      const list = await adapter.fetchActiveCompanyList(true);
+      expect(list).toEqual([{ code: 'fallback-co', name: 'Fallback Co Ltd' }]);
+      expect(
+        calls.some(
+          (c) =>
+            c.url.startsWith(
+              'https://registrar-proxy.ipovault.workers.dev/maashitla-api/api/company-directory',
+            ) && c.token === 'shared-reg-tok',
+        ),
+      ).toBe(true);
+    } finally {
+      delete process.env.MAASHITLA_FALLBACK_API_URL;
+      delete process.env.REGISTRAR_PROXY_TOKEN;
+    }
+  });
 });

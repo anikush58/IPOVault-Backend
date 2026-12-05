@@ -130,15 +130,79 @@ export abstract class BaseRegistrarAdapter implements IRegistrarAdapter {
     proxyToken?: string,
   ): Record<string, string> {
     const cleanBase = configuredBase?.trim().replace(/\/+$/, '');
-    const cleanToken = proxyToken?.trim();
-    if (
-      !cleanBase ||
-      !cleanToken ||
-      serverUrl.replace(/\/+$/, '') !== cleanBase
-    ) {
+    const cleanToken = (
+      proxyToken ?? process.env.REGISTRAR_PROXY_TOKEN
+    )?.trim();
+    if (!cleanBase || !cleanToken) {
+      return {};
+    }
+    const cleanServer = serverUrl.trim().replace(/\/+$/, '');
+    if (cleanServer !== cleanBase && !cleanServer.startsWith(`${cleanBase}/`)) {
       return {};
     }
     return { 'x-proxy-token': cleanToken };
+  }
+
+  protected isFailoverResult(result: NormalizedAllotmentResult): boolean {
+    return (
+      result.status === AllotmentStatus.SOURCE_UNAVAILABLE ||
+      result.status === AllotmentStatus.RATE_LIMITED
+    );
+  }
+
+  /**
+   * Executes a single- or multi-step registrar lookup against candidate base URLs in order,
+   * failing over to the next candidate on network errors, rate limits, or upstream unavailability.
+   */
+  protected async executeWithBaseFallback<T>(
+    rawCandidates: Array<string | undefined | null>,
+    runner: (baseUrl: string) => Promise<T>,
+    shouldFallback: (result: T) => boolean,
+    onFallback?: (failedBase: string, nextBase: string, reason: string) => void,
+  ): Promise<T> {
+    const candidates = Array.from(
+      new Set(
+        rawCandidates
+          .map((c) => c?.trim().replace(/\/+$/, ''))
+          .filter((c): c is string => Boolean(c)),
+      ),
+    );
+
+    if (candidates.length === 0) {
+      throw new Error(`No candidate base URLs configured for ${this.name}`);
+    }
+
+    let lastResult: T | undefined;
+    let lastError: unknown;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const baseUrl = candidates[i];
+      const hasNext = i + 1 < candidates.length;
+      try {
+        const result = await runner(baseUrl);
+        if (!hasNext || !shouldFallback(result)) {
+          return result;
+        }
+        lastResult = result;
+        const statusHint =
+          result && typeof result === 'object' && 'status' in result
+            ? String((result as { status: unknown }).status)
+            : 'retryable result';
+        onFallback?.(baseUrl, candidates[i + 1], statusHint);
+      } catch (err: unknown) {
+        lastError = err;
+        if (!hasNext) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        onFallback?.(baseUrl, candidates[i + 1], msg);
+      }
+    }
+
+    if (lastResult !== undefined) {
+      return lastResult;
+    }
+    throw lastError;
   }
 
   /**

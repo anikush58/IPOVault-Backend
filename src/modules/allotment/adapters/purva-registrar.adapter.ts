@@ -167,33 +167,50 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
       }
     }
 
-    const baseUrl = (process.env.PURVA_BASE_URL || 'https://www.purvashare.com')
-      .trim()
-      .replace(/\/+$/, '');
-    const response = await this.fetchWithRetry(
-      `${baseUrl}/investor-service/ipo-query`,
-      {
-        method: 'GET',
-        dispatcher: this.createStickyDispatcher(request),
-        headers: {
-          Referer: `${baseUrl}/`,
-          ...this.buildProxyHeaders(
-            baseUrl,
-            process.env.PURVA_BASE_URL,
-            process.env.PURVA_PROXY_TOKEN,
-          ),
-        },
+    const configuredBase = process.env.PURVA_BASE_URL?.trim().replace(
+      /\/+$/,
+      '',
+    );
+    const primaryBaseUrl = configuredBase || 'https://www.purvashare.com';
+    const fallbackBaseUrl =
+      process.env.PURVA_FALLBACK_BASE_URL?.trim().replace(/\/+$/, '') ||
+      (configuredBase ? 'https://www.purvashare.com' : undefined);
+
+    const companies = await this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      async (baseUrl) => {
+        const response = await this.fetchWithRetry(
+          `${baseUrl}/investor-service/ipo-query`,
+          {
+            method: 'GET',
+            dispatcher: this.createStickyDispatcher(request),
+            headers: {
+              Referer: `${baseUrl}/`,
+              ...this.buildProxyHeaders(
+                baseUrl,
+                configuredBase || fallbackBaseUrl,
+                process.env.PURVA_PROXY_TOKEN,
+              ),
+            },
+          },
+        );
+
+        if (!response.ok) {
+          throw new Error(
+            `Failed to fetch Purva company list: HTTP ${response.status}`,
+          );
+        }
+
+        const html = await response.text();
+        return this.parseCompanyOptions(html);
+      },
+      () => false,
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Purva company list failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
       },
     );
-
-    if (!response.ok) {
-      throw new Error(
-        `Failed to fetch Purva company list: HTTP ${response.status}`,
-      );
-    }
-
-    const html = await response.text();
-    const companies = this.parseCompanyOptions(html);
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
@@ -249,13 +266,43 @@ export class PurvaRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     companyCode: string,
   ): Promise<NormalizedAllotmentResult> {
-    const baseUrl = (process.env.PURVA_BASE_URL || 'https://www.purvashare.com')
-      .trim()
-      .replace(/\/+$/, '');
+    const configuredBase = process.env.PURVA_BASE_URL?.trim().replace(
+      /\/+$/,
+      '',
+    );
+    const primaryBaseUrl = configuredBase || 'https://www.purvashare.com';
+    const fallbackBaseUrl =
+      process.env.PURVA_FALLBACK_BASE_URL?.trim().replace(/\/+$/, '') ||
+      (configuredBase ? 'https://www.purvashare.com' : undefined);
+
+    return this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      (baseUrl) =>
+        this.executePurvaThreeStep(
+          request,
+          companyCode,
+          baseUrl,
+          configuredBase || fallbackBaseUrl,
+        ),
+      (res) => this.isFailoverResult(res),
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Purva lookup failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
+  }
+
+  private async executePurvaThreeStep(
+    request: CheckAllotmentRequest,
+    companyCode: string,
+    baseUrl: string,
+    proxyConfiguredBase?: string,
+  ): Promise<NormalizedAllotmentResult> {
     const targetUrl = `${baseUrl}/investor-service/ipo-query`;
     const proxyHeaders = this.buildProxyHeaders(
       baseUrl,
-      process.env.PURVA_BASE_URL,
+      proxyConfiguredBase,
       process.env.PURVA_PROXY_TOKEN,
     );
     // Pin a single sticky proxy IP across Step 1 (CSRF GET), Step 2 (POST), and Step 3 (PRG redirect GET)

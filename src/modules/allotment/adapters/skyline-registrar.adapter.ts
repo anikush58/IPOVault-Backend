@@ -166,24 +166,42 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
       }
     }
 
-    const baseUrl =
+    const primaryBaseUrl =
       process.env.SKYLINE_BASE_URL || 'https://www.skylinerta.com';
-    const response = await this.fetchWithRetry(`${baseUrl}/ipo.php`, {
-      method: 'GET',
-      dispatcher: this.createStickyDispatcher(request),
-      headers: {
-        Referer: `${baseUrl}/`,
+    const fallbackBaseUrl = process.env.SKYLINE_FALLBACK_BASE_URL;
+
+    const companies = await this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      async (baseUrl) => {
+        const response = await this.fetchWithRetry(`${baseUrl}/ipo.php`, {
+          method: 'GET',
+          dispatcher: this.createStickyDispatcher(request),
+          headers: {
+            Referer: `${baseUrl}/`,
+            ...this.buildProxyHeaders(
+              baseUrl,
+              fallbackBaseUrl,
+              process.env.SKYLINE_PROXY_TOKEN,
+            ),
+          },
+        });
+
+        if (!response.ok) {
+          throw new Error(
+            `Failed to fetch Skyline company list: HTTP ${response.status}`,
+          );
+        }
+
+        const html = await response.text();
+        return this.parseCompanyOptions(html);
       },
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `Failed to fetch Skyline company list: HTTP ${response.status}`,
-      );
-    }
-
-    const html = await response.text();
-    const companies = this.parseCompanyOptions(html);
+      () => false,
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Skyline company list failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
 
     if (companies.length > 0) {
       this.cachedCompanies = companies;
@@ -237,10 +255,41 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
     request: CheckAllotmentRequest,
     companyCode: string,
   ): Promise<NormalizedAllotmentResult> {
-    const baseUrl =
+    const primaryBaseUrl =
       process.env.SKYLINE_BASE_URL || 'https://www.skylinerta.com';
+    const fallbackBaseUrl = process.env.SKYLINE_FALLBACK_BASE_URL;
+
+    return this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      (baseUrl) =>
+        this.executeSkylineTwoStep(
+          request,
+          companyCode,
+          baseUrl,
+          fallbackBaseUrl,
+        ),
+      (res) => this.isFailoverResult(res),
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Skyline lookup failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
+  }
+
+  private async executeSkylineTwoStep(
+    request: CheckAllotmentRequest,
+    companyCode: string,
+    baseUrl: string,
+    fallbackBaseUrl?: string,
+  ): Promise<NormalizedAllotmentResult> {
     // Pin a single sticky proxy IP across Step 1 (CSRF/cookie init) and Step 2 (search POST)
     const dispatcher = this.createStickyDispatcher(request);
+    const proxyHeaders = this.buildProxyHeaders(
+      baseUrl,
+      fallbackBaseUrl,
+      process.env.SKYLINE_PROXY_TOKEN,
+    );
 
     // Step 1: Initialize session & CSRF token for the selected company
     const initResponse = await this.fetchWithRetry(
@@ -252,6 +301,7 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
           'Content-Type': 'application/x-www-form-urlencoded',
           Origin: baseUrl,
           Referer: `${baseUrl}/ipo.php`,
+          ...proxyHeaders,
         },
         body: `company=${encodeURIComponent(companyCode)}`,
       },
@@ -318,6 +368,7 @@ export class SkylineRegistrarAdapter extends BaseRegistrarAdapter {
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           Origin: baseUrl,
           Referer: `${baseUrl}/display_application.php`,
+          ...proxyHeaders,
         },
         body: searchParams.toString(),
       },

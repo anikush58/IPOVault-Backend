@@ -279,5 +279,49 @@ describe('PurvaRegistrarAdapter Production Contract Tests', () => {
       expect(resOk.status).toBe(AllotmentStatus.ALLOTTED);
       expect(tokens).toEqual(['purva-secret', 'purva-secret']);
     });
+
+    it('should fail over Purva lookup to direct origin when PURVA_BASE_URL returns 429', async () => {
+      process.env.PURVA_BASE_URL = 'https://purva-proxy.ipovault.workers.dev';
+      process.env.PURVA_PROXY_TOKEN = 'purva-secret';
+
+      const urls: string[] = [];
+      jest
+        .spyOn(global, 'fetch')
+        .mockImplementation((url: unknown, init?: RequestInit) => {
+          const urlStr = String(url);
+          urls.push(urlStr);
+          if (urlStr.startsWith('https://purva-proxy.ipovault.workers.dev')) {
+            return Promise.resolve({
+              ok: false,
+              status: 429,
+              headers: new Headers(),
+              text: async () => 'Too Many Requests',
+            } as unknown as Response);
+          }
+          if (!init?.method || init.method === 'GET') {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              text: async () =>
+                '<input type="hidden" name="csrfmiddlewaretoken" value="tok" />',
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => sampleHtmlTableAllotted,
+          } as unknown as Response);
+        });
+
+      const res = await adapter.checkAllotment(mockRequest);
+      expect(res.status).toBe(AllotmentStatus.ALLOTTED);
+      expect(urls).toEqual([
+        'https://purva-proxy.ipovault.workers.dev/investor-service/ipo-query',
+        'https://www.purvashare.com/investor-service/ipo-query',
+        'https://www.purvashare.com/investor-service/ipo-query',
+      ]);
+    });
   });
 });

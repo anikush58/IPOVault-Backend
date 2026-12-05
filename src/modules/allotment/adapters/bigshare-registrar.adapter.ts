@@ -342,16 +342,48 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
     companyCode: string,
     targetServerUrl?: string,
   ): Promise<NormalizedAllotmentResult> {
-    const checkedAt = new Date();
     const configuredBase = process.env.BIGSHARE_BASE_URL?.trim().replace(
       /\/+$/,
       '',
     );
-    const serverUrl = (
+    const configuredFallback =
+      process.env.BIGSHARE_FALLBACK_BASE_URL?.trim().replace(/\/+$/, '');
+    const primaryServer = (
       targetServerUrl ||
       configuredBase ||
       'https://ipo1.bigshareonline.com'
     ).replace(/\/+$/, '');
+    const fallbackServer =
+      configuredFallback ||
+      (configuredBase && primaryServer === configuredBase
+        ? 'https://ipo1.bigshareonline.com'
+        : undefined);
+
+    return this.executeWithBaseFallback(
+      [primaryServer, fallbackServer],
+      (serverUrl) =>
+        this.executeBigshareQuery(
+          request,
+          companyCode,
+          serverUrl,
+          configuredBase || configuredFallback,
+        ),
+      (res) => this.isFailoverResult(res),
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Bigshare lookup failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
+  }
+
+  private async executeBigshareQuery(
+    request: CheckAllotmentRequest,
+    companyCode: string,
+    serverUrl: string,
+    proxyConfiguredBase?: string,
+  ): Promise<NormalizedAllotmentResult> {
+    const checkedAt = new Date();
     const pageUrl = `${serverUrl}/ipo_status.html`;
     const fetchUrl = `${serverUrl}/Data.aspx/FetchIpodetails`;
 
@@ -403,7 +435,7 @@ export class BigshareRegistrarAdapter extends BaseRegistrarAdapter {
         Referer: pageUrl,
         ...this.buildProxyHeaders(
           serverUrl,
-          configuredBase,
+          proxyConfiguredBase,
           process.env.BIGSHARE_PROXY_TOKEN,
         ),
       },

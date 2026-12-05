@@ -105,9 +105,10 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     companyIdentifier: string,
   ): Promise<NormalizedAllotmentResult> {
     const checkedAt = new Date();
-    const awsBaseUrl =
+    const awsPrimary =
       process.env.MAASHITLA_AWS_API_URL ||
       'https://pnjbvxj6md.execute-api.ap-south-1.amazonaws.com/prod/check';
+    const awsFallback = process.env.MAASHITLA_FALLBACK_AWS_API_URL;
 
     const slug = this.toSlug(companyIdentifier);
     const paramKey =
@@ -124,61 +125,81 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     const dispatcher = this.createStickyDispatcher(request);
 
     try {
-      const awsUrl = `${awsBaseUrl}/${encodeURIComponent(slug)}?${encodeURIComponent(paramKey)}=${encodeURIComponent(paramVal)}`;
-      const response = await this.fetchWithRetry(awsUrl, {
-        method: 'GET',
-        dispatcher,
-        headers: {
-          Accept: 'application/json, text/plain, */*',
-          Origin: 'https://maashitla.com',
-          Referer: 'https://maashitla.com/',
-        },
-      });
+      const awsCandidates = [awsPrimary, awsFallback]
+        .map((u) => u?.trim().replace(/\/+$/, ''))
+        .filter((u): u is string => Boolean(u));
 
-      if (response.status === 429) {
-        return {
-          status: AllotmentStatus.RATE_LIMITED,
-          sourceCode: this.code,
-          checkedAt,
-          errorMessage: 'Maashitla API rate limit exceeded',
-        };
-      }
-
-      if (response.status === 404) {
-        return {
-          status: AllotmentStatus.APPLICATION_NOT_FOUND,
-          sourceCode: this.code,
-          checkedAt,
-        };
-      }
-
-      if (response.ok) {
-        let parsed: Record<string, unknown> | null = null;
+      for (const awsBaseUrl of awsCandidates) {
         try {
-          parsed = (await response.json()) as Record<string, unknown>;
-        } catch {
-          return {
-            status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
-            sourceCode: this.code,
-            checkedAt,
-            errorMessage:
-              'Failed to parse JSON response from Maashitla AWS gateway',
-          };
-        }
+          const awsUrl = `${awsBaseUrl}/${encodeURIComponent(slug)}?${encodeURIComponent(paramKey)}=${encodeURIComponent(paramVal)}`;
+          const response = await this.fetchWithRetry(awsUrl, {
+            method: 'GET',
+            dispatcher,
+            headers: {
+              Accept: 'application/json, text/plain, */*',
+              Origin: 'https://maashitla.com',
+              Referer: 'https://maashitla.com/',
+              ...this.buildProxyHeaders(
+                awsBaseUrl,
+                awsFallback,
+                process.env.MAASHITLA_PROXY_TOKEN,
+              ),
+            },
+          });
 
-        if (
-          !parsed ||
-          Object.keys(parsed).length === 0 ||
-          parsed.name == null
-        ) {
-          return {
-            status: AllotmentStatus.APPLICATION_NOT_FOUND,
-            sourceCode: this.code,
-            checkedAt,
-          };
-        }
+          if (response.status === 429) {
+            if (awsBaseUrl !== awsCandidates[awsCandidates.length - 1]) {
+              continue;
+            }
+            return {
+              status: AllotmentStatus.RATE_LIMITED,
+              sourceCode: this.code,
+              checkedAt,
+              errorMessage: 'Maashitla API rate limit exceeded',
+            };
+          }
 
-        return this.normalizeMaashitlaResponse(parsed, checkedAt);
+          if (response.status === 404) {
+            return {
+              status: AllotmentStatus.APPLICATION_NOT_FOUND,
+              sourceCode: this.code,
+              checkedAt,
+            };
+          }
+
+          if (response.ok) {
+            let parsed: Record<string, unknown> | null = null;
+            try {
+              parsed = (await response.json()) as Record<string, unknown>;
+            } catch {
+              return {
+                status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+                sourceCode: this.code,
+                checkedAt,
+                errorMessage:
+                  'Failed to parse JSON response from Maashitla AWS gateway',
+              };
+            }
+
+            if (
+              !parsed ||
+              Object.keys(parsed).length === 0 ||
+              parsed.name == null
+            ) {
+              return {
+                status: AllotmentStatus.APPLICATION_NOT_FOUND,
+                sourceCode: this.code,
+                checkedAt,
+              };
+            }
+
+            return this.normalizeMaashitlaResponse(parsed, checkedAt);
+          }
+        } catch (candidateErr: unknown) {
+          this.logger.warn(
+            `Maashitla AWS gateway candidate ${awsBaseUrl} failed: ${candidateErr instanceof Error ? candidateErr.message : String(candidateErr)}`,
+          );
+        }
       }
     } catch (err: unknown) {
       this.logger.warn(
@@ -204,8 +225,9 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
     checkedAt: Date,
     dispatcher?: ReturnType<BaseRegistrarAdapter['createStickyDispatcher']>,
   ): Promise<NormalizedAllotmentResult> {
-    const baseUrl =
+    const primaryBaseUrl =
       process.env.MAASHITLA_API_URL || 'https://api.maashitla.com/api';
+    const fallbackBaseUrl = process.env.MAASHITLA_FALLBACK_API_URL;
 
     const params = new URLSearchParams({
       company_name: companyName.trim().toUpperCase(),
@@ -222,60 +244,76 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
       params.set('dpid_client_id', val);
     }
 
-    const fullUrl = `${baseUrl}/public-issue/search?${params.toString()}`;
+    return this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      async (baseUrl) => {
+        const fullUrl = `${baseUrl}/public-issue/search?${params.toString()}`;
 
-    const response = await this.fetchWithRetry(fullUrl, {
-      method: 'GET',
-      dispatcher,
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-        Origin: 'https://maashitla.com',
-        Referer: 'https://maashitla.com/',
-        Accept: 'application/json, text/plain, */*',
+        const response = await this.fetchWithRetry(fullUrl, {
+          method: 'GET',
+          dispatcher,
+          headers: {
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true',
+            Origin: 'https://maashitla.com',
+            Referer: 'https://maashitla.com/',
+            Accept: 'application/json, text/plain, */*',
+            ...this.buildProxyHeaders(
+              baseUrl,
+              fallbackBaseUrl,
+              process.env.MAASHITLA_PROXY_TOKEN,
+            ),
+          },
+        });
+
+        if (response.status === 404) {
+          return {
+            status: AllotmentStatus.APPLICATION_NOT_FOUND,
+            sourceCode: this.code,
+            checkedAt,
+          };
+        }
+
+        if (response.status === 429) {
+          return {
+            status: AllotmentStatus.RATE_LIMITED,
+            sourceCode: this.code,
+            checkedAt,
+            errorMessage: 'Maashitla API rate limit exceeded',
+          };
+        }
+
+        if (!response.ok) {
+          return {
+            status: AllotmentStatus.SOURCE_UNAVAILABLE,
+            sourceCode: this.code,
+            checkedAt,
+            errorMessage: `Maashitla returned HTTP status ${response.status}`,
+          };
+        }
+
+        let parsed: Record<string, unknown> | Record<string, unknown>[];
+        try {
+          parsed = (await response.json()) as
+            Record<string, unknown> | Record<string, unknown>[];
+        } catch {
+          return {
+            status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
+            sourceCode: this.code,
+            checkedAt,
+            errorMessage: 'Failed to parse JSON response from Maashitla API',
+          };
+        }
+
+        return this.normalizeMaashitlaResponse(parsed, checkedAt);
       },
-    });
-
-    if (response.status === 404) {
-      return {
-        status: AllotmentStatus.APPLICATION_NOT_FOUND,
-        sourceCode: this.code,
-        checkedAt,
-      };
-    }
-
-    if (response.status === 429) {
-      return {
-        status: AllotmentStatus.RATE_LIMITED,
-        sourceCode: this.code,
-        checkedAt,
-        errorMessage: 'Maashitla API rate limit exceeded',
-      };
-    }
-
-    if (!response.ok) {
-      return {
-        status: AllotmentStatus.SOURCE_UNAVAILABLE,
-        sourceCode: this.code,
-        checkedAt,
-        errorMessage: `Maashitla returned HTTP status ${response.status}`,
-      };
-    }
-
-    let parsed: Record<string, unknown> | Record<string, unknown>[];
-    try {
-      parsed = (await response.json()) as
-        Record<string, unknown> | Record<string, unknown>[];
-    } catch {
-      return {
-        status: AllotmentStatus.SOURCE_RESPONSE_INVALID,
-        sourceCode: this.code,
-        checkedAt,
-        errorMessage: 'Failed to parse JSON response from Maashitla API',
-      };
-    }
-
-    return this.normalizeMaashitlaResponse(parsed, checkedAt);
+      (res) => this.isFailoverResult(res),
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Maashitla legacy lookup failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
+        );
+      },
+    );
   }
 
   /**
@@ -706,100 +744,121 @@ export class MaashitlaRegistrarAdapter extends BaseRegistrarAdapter {
   private async discoverCompanyListFromApi(
     request?: Pick<CheckAllotmentRequest, 'stickySessionId' | 'retryAttempt'>,
   ): Promise<Array<{ code: string; name: string }>> {
-    const baseUrl =
+    const primaryBaseUrl =
       process.env.MAASHITLA_API_URL || 'https://api.maashitla.com/api';
-    const endpoints = [
-      '/company-directory',
-      '/public-issue/companies',
-      '/companies',
-    ];
-    const validated: Array<{ code: string; name: string }> = [];
-    const seen = new Set<string>();
-    let hadSuccessfulResponse = false;
-    let sawRateLimit = false;
-    let lastNon404Status: number | undefined;
-    let lastError: Error | undefined;
+    const fallbackBaseUrl = process.env.MAASHITLA_FALLBACK_API_URL;
 
-    for (const endpoint of endpoints) {
-      try {
-        const response = await this.fetchWithRetry(`${baseUrl}${endpoint}`, {
-          method: 'GET',
-          dispatcher: this.createStickyDispatcher(request),
-          headers: {
-            'Content-Type': 'application/json',
-            'ngrok-skip-browser-warning': 'true',
-            Origin: 'https://maashitla.com',
-            Referer: 'https://maashitla.com/',
-            Accept: 'application/json, text/plain, */*',
-          },
-        });
+    return this.executeWithBaseFallback(
+      [primaryBaseUrl, fallbackBaseUrl],
+      async (baseUrl) => {
+        const endpoints = [
+          '/company-directory',
+          '/public-issue/companies',
+          '/companies',
+        ];
+        const validated: Array<{ code: string; name: string }> = [];
+        const seen = new Set<string>();
+        let hadSuccessfulResponse = false;
+        let sawRateLimit = false;
+        let lastNon404Status: number | undefined;
+        let lastError: Error | undefined;
 
-        if (!response.ok) {
-          if (response.status === 429) {
-            sawRateLimit = true;
+        for (const endpoint of endpoints) {
+          try {
+            const response = await this.fetchWithRetry(
+              `${baseUrl}${endpoint}`,
+              {
+                method: 'GET',
+                dispatcher: this.createStickyDispatcher(request),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'ngrok-skip-browser-warning': 'true',
+                  Origin: 'https://maashitla.com',
+                  Referer: 'https://maashitla.com/',
+                  Accept: 'application/json, text/plain, */*',
+                  ...this.buildProxyHeaders(
+                    baseUrl,
+                    fallbackBaseUrl,
+                    process.env.MAASHITLA_PROXY_TOKEN,
+                  ),
+                },
+              },
+            );
+
+            if (!response.ok) {
+              if (response.status === 429) {
+                sawRateLimit = true;
+              }
+              if (response.status !== 404) {
+                lastNon404Status = response.status;
+              }
+              continue;
+            }
+
+            let parsed: unknown;
+            try {
+              parsed = await response.json();
+            } catch {
+              continue;
+            }
+
+            hadSuccessfulResponse = true;
+
+            const rawList = Array.isArray(parsed)
+              ? parsed
+              : Array.isArray((parsed as Record<string, unknown>)?.companies)
+                ? ((parsed as Record<string, unknown>).companies as unknown[])
+                : Array.isArray((parsed as Record<string, unknown>)?.data)
+                  ? ((parsed as Record<string, unknown>).data as unknown[])
+                  : Array.isArray((parsed as Record<string, unknown>)?.result)
+                    ? ((parsed as Record<string, unknown>).result as unknown[])
+                    : [];
+
+            for (const item of rawList) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = item as Record<string, unknown>;
+              const name = String(
+                rec.company_name || rec.companyName || rec.name || '',
+              ).trim();
+              const slug = String(
+                rec.company_slug || rec.slug || rec.company_id || '',
+              ).trim();
+
+              const candidateCode = slug || name;
+
+              if (name && !seen.has(name.toLowerCase())) {
+                seen.add(name.toLowerCase());
+                validated.push({ code: candidateCode, name });
+              }
+            }
+          } catch (err) {
+            lastError = err instanceof Error ? err : new Error(String(err));
           }
-          if (response.status !== 404) {
-            lastNon404Status = response.status;
-          }
-          continue;
         }
 
-        let parsed: unknown;
-        try {
-          parsed = await response.json();
-        } catch {
-          continue;
-        }
-
-        hadSuccessfulResponse = true;
-
-        const rawList = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray((parsed as Record<string, unknown>)?.companies)
-            ? ((parsed as Record<string, unknown>).companies as unknown[])
-            : Array.isArray((parsed as Record<string, unknown>)?.data)
-              ? ((parsed as Record<string, unknown>).data as unknown[])
-              : Array.isArray((parsed as Record<string, unknown>)?.result)
-                ? ((parsed as Record<string, unknown>).result as unknown[])
-                : [];
-
-        for (const item of rawList) {
-          if (!item || typeof item !== 'object') continue;
-          const rec = item as Record<string, unknown>;
-          const name = String(
-            rec.company_name || rec.companyName || rec.name || '',
-          ).trim();
-          const slug = String(
-            rec.company_slug || rec.slug || rec.company_id || '',
-          ).trim();
-
-          const candidateCode = slug || name;
-
-          if (name && !seen.has(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
-            validated.push({ code: candidateCode, name });
+        if (!hadSuccessfulResponse && validated.length === 0) {
+          if (sawRateLimit) {
+            throw new Error('Maashitla company list returned HTTP 429');
+          }
+          if (lastNon404Status !== undefined) {
+            throw new Error(
+              `Maashitla company list endpoints returned HTTP ${lastNon404Status}`,
+            );
+          }
+          if (lastError) {
+            throw lastError;
           }
         }
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-      }
-    }
 
-    if (!hadSuccessfulResponse && validated.length === 0) {
-      if (sawRateLimit) {
-        throw new Error('Maashitla company list returned HTTP 429');
-      }
-      if (lastNon404Status !== undefined) {
-        throw new Error(
-          `Maashitla company list endpoints returned HTTP ${lastNon404Status}`,
+        return validated;
+      },
+      () => false,
+      (failedBase, nextBase, reason) => {
+        this.logger.warn(
+          `[REGISTRAR_ALERT:FAILOVER] Maashitla company list failed on ${failedBase} (${reason}); failing over to ${nextBase}`,
         );
-      }
-      if (lastError) {
-        throw lastError;
-      }
-    }
-
-    return validated;
+      },
+    );
   }
 
   public matchCompanyInList(
