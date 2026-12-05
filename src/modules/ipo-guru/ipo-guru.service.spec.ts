@@ -2163,44 +2163,6 @@ describe('IpoGuruService', () => {
       expect(mockPrisma._txMock.ipoLifecycleEvent.upsert).not.toHaveBeenCalled();
       expect(mockPrisma._txMock.ipoAllotmentConfig.upsert).not.toHaveBeenCalled();
     });
-
-    it('should only enqueue enrichment for active IPOs (UPCOMING/OPEN) and ignore closed/listed IPOs', async () => {
-      const mockEnrichment = {
-        enqueueIpoEnrichment: jest.fn(),
-      };
-
-      const serviceWithEnrichment = new IpoGuruService(
-        { get: configGet } as any,
-        mockPrisma,
-        mockEnrichment as any,
-      );
-
-      mockPrisma.ipo.findMany.mockResolvedValueOnce([]);
-
-      const rawIpos = [
-        // 1. Historical listed IPO
-        {
-          name: 'Old Listed Co',
-          slug: 'old-listed-co',
-          status: 'Closed',
-          is_listed: true,
-        },
-        // 2. Active open IPO
-        {
-          name: 'Active Open Co',
-          slug: 'active-open-co',
-          status: 'Active',
-          open_date: '2026-11-20',
-          close_date: '2026-11-25',
-        },
-      ];
-
-      await serviceWithEnrichment.syncIpos('MANUAL', undefined, rawIpos as any);
-
-      // Only the active/open IPO should be enqueued for enrichment
-      expect(mockEnrichment.enqueueIpoEnrichment).toHaveBeenCalledTimes(1);
-      expect(mockEnrichment.enqueueIpoEnrichment).toHaveBeenCalledWith('new-ipo-id');
-    });
   });
 
   describe('Daily Auto Quota Protection & Listing Price Persistence', () => {

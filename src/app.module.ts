@@ -23,7 +23,6 @@ import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BrokerModule } from './modules/broker/broker.module';
 import { IpoGuruModule } from './modules/ipo-guru/ipo-guru.module';
-import { EnrichmentModule } from './modules/enrichment/enrichment.module';
 import { EmailModule } from './modules/email/email.module';
 import { ProPlanModule } from './modules/pro-plan/pro-plan.module';
 
@@ -56,7 +55,6 @@ import { ProPlanModule } from './modules/pro-plan/pro-plan.module';
     ProPlanModule,
     BrokerModule,
     IpoGuruModule,
-    EnrichmentModule,
     HealthModule,
   ],
 

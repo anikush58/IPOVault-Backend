@@ -20,7 +20,6 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { Env } from '../../config/env';
 import { AdminValidationService } from '../admin/admin-validation.service';
-import { EnrichmentOrchestratorService } from '../enrichment/enrichment-orchestrator.service';
 import { deriveIpoStatus } from '../ipos/ipo-lifecycle.policy';
 import {
   IpoFieldDiff,
@@ -45,10 +44,6 @@ import {
   parseSlotToMinutes,
 } from './ipo-guru.types';
 import {
-  backfillSingleIpoProvenance,
-  backfillAllIposProvenance,
-} from './ipo-guru-provenance.backfill';
-import {
   backfillSingleIpoRefundInitiation,
   backfillAllRefundInitiations,
   BackfillRefundOptions,
@@ -71,8 +66,6 @@ export class IpoGuruService {
   constructor(
     private readonly configService: ConfigService<Env, true>,
     private readonly prisma: PrismaService,
-    @Optional()
-    private readonly enrichmentOrchestrator?: EnrichmentOrchestratorService,
     @Optional()
     adminValidationService?: AdminValidationService,
   ) {
@@ -642,11 +635,6 @@ export class IpoGuruService {
           summary.matchedUpdated++;
           if (itemResult.updatedFields && itemResult.updatedFields.length > 0) {
             summary.updatedCount++;
-            const targetStatus = itemResult.targetStatus;
-            const isActive = targetStatus === IpoStatus.UPCOMING || targetStatus === IpoStatus.OPEN;
-            if (itemResult.ipoId && this.enrichmentOrchestrator && isActive) {
-              this.enrichmentOrchestrator.enqueueIpoEnrichment(itemResult.ipoId);
-            }
           } else {
             summary.unchangedCount++;
           }
@@ -694,10 +682,6 @@ export class IpoGuruService {
                   } as any)
                 : null,
             } as any);
-            const isActive = createdStatus === IpoStatus.UPCOMING || createdStatus === IpoStatus.OPEN;
-            if (this.enrichmentOrchestrator && isActive) {
-              this.enrichmentOrchestrator.enqueueIpoEnrichment(itemResult.ipoId);
-            }
           }
         } else if (itemResult.action === 'SKIPPED') {
           summary.skipped++;
@@ -2467,40 +2451,6 @@ export class IpoGuruService {
         });
       }
     }
-  }
-
-  /**
-   * Safe, field-level additive IPOGuru provenance backfill preview (dry run).
-   */
-  async previewProvenanceBackfill(ipoId?: string) {
-    if (ipoId) {
-      return backfillSingleIpoProvenance(this.prisma, ipoId, { dryRun: true });
-    }
-    return backfillAllIposProvenance(this.prisma, { dryRun: true, includeDetails: true });
-  }
-
-  /**
-   * Safe, field-level additive IPOGuru provenance backfill apply (writes to DB with audit log).
-   */
-  async applyProvenanceBackfill(ipoId?: string, adminUser: string = 'admin') {
-    const startTime = Date.now();
-    this.logger.log(
-      `[AUDIT] Backfill IPOGuru Provenance STARTED: adminUser='${adminUser}', scope='${ipoId ? 'SINGLE' : 'ALL'}', ipoId='${ipoId || 'ALL'}'`,
-    );
-
-    let result;
-    if (ipoId) {
-      result = await backfillSingleIpoProvenance(this.prisma, ipoId, { dryRun: false });
-    } else {
-      result = await backfillAllIposProvenance(this.prisma, { dryRun: false, includeDetails: true });
-    }
-
-    const durationMs = Date.now() - startTime;
-    this.logger.log(
-      `[AUDIT] Backfill IPOGuru Provenance COMPLETED in ${durationMs}ms: adminUser='${adminUser}', scope='${ipoId ? 'SINGLE' : 'ALL'}', added=${result.added}, preserved=${result.preserved}, skipped=${result.skipped}`,
-    );
-
-    return result;
   }
 
   /**

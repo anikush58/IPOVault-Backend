@@ -5,9 +5,7 @@ import {
   Delete,
   Get,
   Header,
-  HttpException,
   Logger,
-  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -22,7 +20,6 @@ import { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { Env } from '../../config/env';
 import { ConsoleService } from './console.service';
-import { ConsoleIpoListQueryDto } from './console.types';
 import { renderConsoleHtml } from './console.ui';
 import { FAVICON_PNG_BASE64 } from './console.favicon';
 import {
@@ -34,11 +31,6 @@ import {
   timingSafeCompare,
   verifySessionToken,
 } from './console.guard';
-import {
-  DEFAULT_LIMIT,
-  DEFAULT_PAGE,
-  MAX_LIMIT,
-} from '../../common/pagination/pagination';
 import { AdminIpoService } from '../admin/admin-ipo.service';
 import {
   AdminIpoQueryDto,
@@ -46,7 +38,6 @@ import {
   BulkUpdateLifecycleStatusDto,
   ConfigureAllotmentDto,
   CreateAdminIpoDto,
-  ImportAdminIpoJsonDto,
   UpdateAdminIpoDto,
 } from '../admin/admin-ipo.dto';
 import { IpoGuruService } from '../ipo-guru/ipo-guru.service';
@@ -235,71 +226,6 @@ export class ConsoleController {
   }
 
   /**
-   * Searchable canonical IPO list query for console explorer.
-   */
-  @Get('api/ipos')
-  async listIpos(
-    @Query('q') q?: string,
-    @Query('status') status?: string,
-    @Query('marketSegment') marketSegment?: string,
-    @Query('exchange') exchange?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    const parsedPage = parseInt(page || '', 10);
-    const parsedLimit = parseInt(limit || '', 10);
-
-    const safePage =
-      isNaN(parsedPage) || parsedPage < 1 ? DEFAULT_PAGE : parsedPage;
-    const safeLimit =
-      isNaN(parsedLimit) || parsedLimit < 1
-        ? DEFAULT_LIMIT
-        : Math.min(MAX_LIMIT, parsedLimit);
-
-    const query: ConsoleIpoListQueryDto = {
-      q,
-      status,
-      marketSegment,
-      exchange,
-      page: safePage,
-      limit: safeLimit,
-    };
-    return this.consoleService.listIpos(query);
-  }
-
-  /**
-   * Comprehensive canonical IPO detail for console inspector.
-   */
-  @Get('api/ipos/:id')
-  async getIpoDetail(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.consoleService.getIpoDetail(id);
-  }
-
-  /**
-   * Field provenance & lineage for a canonical IPO.
-   */
-  @Get('api/ipos/:id/lineage')
-  async getIpoLineage(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.consoleService.getIpoLineage(id);
-  }
-
-  /**
-   * Read-only Data Quality Summary.
-   */
-  @Get('api/quality')
-  async getDataQualitySummary() {
-    return this.consoleService.getDataQualitySummary();
-  }
-
-  /**
-   * Read-only Source Health Summary.
-   */
-  @Get('api/sources')
-  async getSourceHealth() {
-    return this.consoleService.getSourceHealth();
-  }
-
-  /**
    * Notification pipeline operational summary (Zero-Recipient Secrets).
    */
   @Get('api/notifications')
@@ -390,55 +316,6 @@ export class ConsoleController {
   @Post('api/manual-ipos/:id/unarchive')
   async unarchiveManualIpo(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.adminIpoService.unarchiveIpo(id);
-  }
-
-  @Post('api/manual-ipos/import-json')
-  async importManualIpoJson(
-    @Body() dto: ImportAdminIpoJsonDto,
-    @Query('targetIpoId') targetIpoId?: string,
-  ) {
-    if (!dto || typeof dto !== 'object') {
-      throw new BadRequestException('Invalid JSON payload provided');
-    }
-    try {
-      return await this.adminIpoService.importIpoFromJson(dto, targetIpoId);
-    } catch (err: any) {
-      this.logger.error({
-        message: err.message || 'Manual IPO JSON import failed',
-        stack: err.stack,
-        response: err.response,
-        statusCode: err.status || err.statusCode || 400,
-      });
-
-      if (err instanceof HttpException) {
-        throw err;
-      }
-
-      throw new BadRequestException({
-        message: 'Manual IPO JSON import failed',
-        details: err.message || err,
-      });
-    }
-  }
-
-  @Post('api/manual-ipos/import-json/preview')
-  async previewManualIpoJson(@Body() body: any) {
-    return this.adminIpoService.previewAddOnlyJsonImport(body);
-  }
-
-  @Post('api/manual-ipos/import-json/commit')
-  async commitManualIpoJson(@Body() body: any) {
-    return this.adminIpoService.commitAddOnlyJsonImport(body);
-  }
-
-  @Post('api/manual-ipos/import-json/bulk')
-  async bulkImportManualIpoJson(@Body() body: any) {
-    return this.adminIpoService.bulkImportMasterJson(body);
-  }
-
-  @Post('api/manual-ipos/bulk-import-json')
-  async bulkImportManualIpoJsonAlias(@Body() body: any) {
-    return this.adminIpoService.bulkImportMasterJson(body);
   }
 
   @Post('api/manual-ipos/:id/allotment-config')
@@ -555,171 +432,6 @@ export class ConsoleController {
       this.logger.error(`Manual allotment check error: ${msg}`);
       throw new BadRequestException({
         message: 'Manual allotment check failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Safe, field-level additive IPOGuru provenance backfill preview (Step 1: Dry run).
-   */
-  @Post('api/ipo-guru/provenance/preview')
-  async previewIpoGuruProvenanceBackfill(@Body() body?: { ipoId?: string }) {
-    try {
-      return await this.ipoGuruService.previewProvenanceBackfill(body?.ipoId);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(`Provenance backfill preview error: ${msg}`);
-      throw new BadRequestException({
-        message: 'Provenance backfill preview failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Safe, field-level additive IPOGuru provenance backfill apply (Step 2: Commit with explicit confirmation).
-   */
-  @Post('api/ipo-guru/provenance/apply')
-  async applyIpoGuruProvenanceBackfill(
-    @Body() body?: { ipoId?: string },
-    @Req() req?: Request,
-  ) {
-    try {
-      const adminUser = (req as any)?.user?.username || 'admin';
-      return await this.ipoGuruService.applyProvenanceBackfill(body?.ipoId, adminUser);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(`Provenance backfill apply error: ${msg}`);
-      throw new BadRequestException({
-        message: 'Provenance backfill apply failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Single IPO provenance backfill preview endpoint for convenient REST routing.
-   */
-  @Post('api/manual-ipos/:id/provenance/preview')
-  async previewSingleManualIpoProvenance(@Param('id', new ParseUUIDPipe()) id: string) {
-    try {
-      return await this.ipoGuruService.previewProvenanceBackfill(id);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Single IPO provenance preview failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Single IPO provenance backfill apply endpoint for convenient REST routing.
-   */
-  @Post('api/manual-ipos/:id/provenance/apply')
-  async applySingleManualIpoProvenance(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Req() req?: Request,
-  ) {
-    try {
-      const adminUser = (req as any)?.user?.username || 'admin';
-      return await this.ipoGuruService.applyProvenanceBackfill(id, adminUser);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Single IPO provenance apply failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Single IPO manual AI enrichment endpoint for Console UI.
-   * Reuses the single authoritative statutory AI research & update pipeline.
-   */
-  @Post('api/manual-ipos/:id/enrich-ai')
-  async enrichManualIpoWithAi(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body?: { forceRefresh?: boolean },
-  ) {
-    try {
-      return await this.adminIpoService.enrichIpoWithAi(id, body?.forceRefresh);
-    } catch (err: unknown) {
-      if (err instanceof HttpException) {
-        throw err;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Manual AI enrichment failed',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Starts an asynchronous background AI Research & Update job for a single IPO.
-   * Enables client progress tracking without blocking UI or timing out.
-   */
-  @Post('api/manual-ipos/:id/research')
-  async startManualIpoResearch(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body?: { forceRefresh?: boolean },
-  ) {
-    try {
-      return await this.adminIpoService.startResearchJob(id, { forceRefresh: body?.forceRefresh });
-    } catch (err: unknown) {
-      if (err instanceof HttpException) {
-        throw err;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Failed to start AI research job',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Polls the status, progress percentage, and reconciliation summary of a research job.
-   */
-  @Get('api/research/jobs/:jobId')
-  async getResearchJobStatus(@Param('jobId') jobId: string) {
-    try {
-      const job = this.adminIpoService.getResearchJob(jobId);
-      if (!job) {
-        throw new NotFoundException(`Research job '${jobId}' was not found.`);
-      }
-      return job;
-    } catch (err: unknown) {
-      if (err instanceof HttpException) {
-        throw err;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Failed to fetch research job status',
-        details: msg,
-      });
-    }
-  }
-
-  /**
-   * Batch enqueues background AI Research & Update for multiple IPOs.
-   */
-  @Post('api/manual-ipos/research/batch')
-  async batchResearchIpos(@Body() body: { ipoIds: string[]; forceRefresh?: boolean }) {
-    try {
-      if (!Array.isArray(body?.ipoIds) || body.ipoIds.length === 0) {
-        throw new BadRequestException('ipoIds must be a non-empty array of UUIDs.');
-      }
-      return await this.adminIpoService.batchResearchIpos(body.ipoIds, { forceRefresh: body?.forceRefresh });
-    } catch (err: unknown) {
-      if (err instanceof HttpException) {
-        throw err;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException({
-        message: 'Batch AI research failed',
         details: msg,
       });
     }

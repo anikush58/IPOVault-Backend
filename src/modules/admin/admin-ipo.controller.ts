@@ -151,44 +151,4 @@ export class AdminIpoController {
   ) {
     return this.adminIpoService.configureAllotment(id, dto);
   }
-
-  /**
-   * Manually triggers missing-field AI enrichment for an IPO using authoritative RHP/DRHP filings.
-   */
-  @Post(':id/enrich-ai')
-  async enrichIpoWithAi(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body?: { forceRefresh?: boolean },
-  ) {
-    return this.adminIpoService.enrichIpoWithAi(id, body?.forceRefresh);
-  }
-
-  /**
-   * Generate safe preview for additive-only JSON import.
-   */
-  @Post('import-json/preview')
-  async previewJsonImport(@Body() body: any) {
-    return this.adminIpoService.previewAddOnlyJsonImport(body);
-  }
-
-  /**
-   * Commit additive-only JSON import.
-   */
-  @Post('import-json/commit')
-  async commitJsonImport(@Body() body: any) {
-    return this.adminIpoService.commitAddOnlyJsonImport(body);
-  }
-
-  /**
-   * Bulk import multiple Master IPO JSON records with non-destructive merge.
-   */
-  @Post('import-json/bulk')
-  async bulkImportJson(@Body() body: any) {
-    return this.adminIpoService.bulkImportMasterJson(body);
-  }
-
-  @Post('bulk-import-json')
-  async bulkImportJsonAlias(@Body() body: any) {
-    return this.adminIpoService.bulkImportMasterJson(body);
-  }
 }

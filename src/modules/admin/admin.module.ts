@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from '../../database/database.module';
-import { EnrichmentModule } from '../enrichment/enrichment.module';
 import { UserModule } from '../user/user.module';
 import { AdminIpoController } from './admin-ipo.controller';
 import { AdminUserController } from './admin-user.controller';
@@ -12,7 +11,7 @@ import { AdminProvenanceResolver } from './admin-provenance.resolver';
 import { AdminGuard } from './admin.guard';
 
 @Module({
-  imports: [DatabaseModule, ConfigModule, EnrichmentModule, UserModule],
+  imports: [DatabaseModule, ConfigModule, UserModule],
   controllers: [AdminIpoController, AdminUserController, AdminFeedbackController],
   providers: [
     AdminIpoService,

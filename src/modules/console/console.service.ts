@@ -1,30 +1,18 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
-import { IpoService } from '../ipos/ipo.service';
-import { AnalyticsService } from '../analytics/analytics.service';
 import { NotificationDeliveryOperationsService } from '../notifications/notification-delivery-operations.service';
 import {
-  ExchangeListing,
-  IpoStatus,
-  MarketSegment,
   Prisma,
   SourceType,
   SyncItemAction,
   SyncTriggerType,
 } from '@prisma/client';
-import {
-  ConsoleDashboardSummaryDto,
-  ConsoleDataQualitySummaryDto,
-  ConsoleIpoListQueryDto,
-  ConsoleSourceHealthResponseDto,
-} from './console.types';
+import { ConsoleDashboardSummaryDto } from './console.types';
 
 @Injectable()
 export class ConsoleService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly ipoService: IpoService,
-    private readonly analyticsService: AnalyticsService,
     private readonly notificationOpsService: NotificationDeliveryOperationsService,
   ) {}
 
@@ -94,8 +82,6 @@ export class ConsoleService {
       ipoPubGroup,
       ipoSegmentGroup,
       ipoExchangeGroup,
-      sourcesCount,
-      activeSourcesCount,
       deliveredNotifs,
       allotmentJobStats,
       allotmentObsStats,
@@ -121,8 +107,6 @@ export class ConsoleService {
         where: manualIpoWhere,
         _count: { id: true },
       }),
-      this.prisma.source.count(),
-      this.prisma.source.count({ where: { enabled: true } }),
       this.notificationOpsService.getDeliveryOperationsSummary().catch(() => ({
         totalDeliveries: 0,
         deliveredCount: 0,
@@ -168,8 +152,6 @@ export class ConsoleService {
       },
       {} as Record<string, number>,
     );
-
-    const qualitySummary = await this.getDataQualitySummary();
 
     const jobCounts = allotmentJobStats.reduce(
       (acc, curr) => {
@@ -219,20 +201,6 @@ export class ConsoleService {
         bse: exchangeMap.BSE || 0,
         both: exchangeMap.BOTH || 0,
       },
-      dataQuality: {
-        totalEvaluated: qualitySummary.evaluatedCount,
-        complete: qualitySummary.statusBreakdown.COMPLETE,
-        partial: qualitySummary.statusBreakdown.PARTIAL,
-        insufficientData: qualitySummary.statusBreakdown.INSUFFICIENT_DATA,
-        unavailable: qualitySummary.statusBreakdown.UNAVAILABLE,
-        needsReview: qualitySummary.statusBreakdown.NEEDS_REVIEW,
-      },
-      sourceHealth: {
-        totalSources: sourcesCount,
-        activeSources: activeSourcesCount,
-        healthyCount: activeSourcesCount,
-        degradedCount: sourcesCount - activeSourcesCount,
-      },
       notifications: {
         totalDeliveries: deliveredNotifs.totalDeliveries,
         deliveredCount: deliveredNotifs.deliveredCount,
@@ -252,104 +220,6 @@ export class ConsoleService {
         positiveAllotments:
           (obsCounts['ALLOTTED'] || 0) + (obsCounts['PARTIALLY_ALLOTTED'] || 0),
       },
-    };
-  }
-
-  /**
-   * Searchable canonical IPO list query reusing existing IpoService.
-   */
-  async listIpos(query: ConsoleIpoListQueryDto) {
-    return this.ipoService.list({
-      q: query.q,
-      status: query.status as IpoStatus,
-      marketSegment: query.marketSegment as MarketSegment,
-      exchange: query.exchange as ExchangeListing,
-      page: query.page || 1,
-      limit: query.limit || 20,
-    });
-  }
-
-  /**
-   * Comprehensive IPO Inspection (Company, Structure, Quality, Timeline, Provenance, Lineage).
-   */
-  async getIpoDetail(id: string) {
-    const ipo = await this.ipoService.getById(id);
-    const [timeline, lineage, sources, quality] = await Promise.all([
-      this.ipoService.getTimeline(id).catch(() => ({ events: [] })),
-      this.ipoService.getLineage(id).catch(() => ({ provenances: [] })),
-      this.ipoService.getSources(id).catch(() => ({ sources: [] })),
-      this.ipoService.getQuality(id).catch(() => null),
-    ]);
-
-    return {
-      ...ipo,
-      timeline: timeline.events,
-      provenances: (lineage as { provenances?: unknown[] }).provenances || [],
-      sources: sources.sources,
-      qualityReport: quality,
-    };
-  }
-
-  /**
-   * Field provenance & lineage for a canonical IPO.
-   */
-  async getIpoLineage(id: string) {
-    return this.ipoService.getLineage(id);
-  }
-
-  /**
-   * Read-only Data Quality Summary across backend canonical records.
-   */
-  async getDataQualitySummary(): Promise<ConsoleDataQualitySummaryDto> {
-    const qualitySummary = await this.analyticsService.getDataQualitySummary();
-    const totalEvaluated = qualitySummary.totalIpos;
-    const completeCount = qualitySummary.completeIposCount;
-    const partialCount = totalEvaluated - completeCount;
-
-    return {
-      evaluatedCount: totalEvaluated,
-      statusBreakdown: {
-        COMPLETE: completeCount,
-        PARTIAL: partialCount,
-        INSUFFICIENT_DATA: 0,
-        UNAVAILABLE: 0,
-        NEEDS_REVIEW: qualitySummary.unmappedSourceIdentityCount,
-      },
-      averageCompletenessPercentage: qualitySummary.completenessScorePercentage,
-      overallQualityGateStatus:
-        completeCount === totalEvaluated ? 'COMPLETE' : 'PARTIAL',
-    };
-  }
-
-  /**
-   * Read-only Source Health Summary.
-   */
-  async getSourceHealth(): Promise<ConsoleSourceHealthResponseDto> {
-    const sources = await this.prisma.source.findMany();
-    const recordsPerSource = await this.prisma.discoveryRecord.groupBy({
-      by: ['sourceId'],
-      _count: { id: true },
-    });
-
-    const countsMap = new Map(
-      recordsPerSource.map((r) => [r.sourceId, r._count.id]),
-    );
-
-    const sourceItems = sources.map((s) => ({
-      id: s.id,
-      code: s.code,
-      name: s.name,
-      sourceType: s.sourceType,
-      isActive: s.enabled,
-      totalRecords: countsMap.get(s.id) || 0,
-      healthState: (s.enabled ? 'HEALTHY' : 'INACTIVE') as
-        'HEALTHY' | 'DEGRADED' | 'INACTIVE',
-    }));
-
-    return {
-      sources: sourceItems,
-      totalSources: sources.length,
-      activeSources: sources.filter((s) => s.enabled).length,
     };
   }
 

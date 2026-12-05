@@ -49,13 +49,6 @@ describe('ConsoleController', () => {
       getDashboardSummary: jest
         .fn()
         .mockResolvedValue({ ipoCounts: { total: 5 } }),
-      listIpos: jest.fn().mockResolvedValue({ data: [], meta: { total: 0 } }),
-      getIpoDetail: jest.fn().mockResolvedValue({ id: 'ipo-1' }),
-      getIpoLineage: jest.fn().mockResolvedValue({ provenances: [] }),
-      getDataQualitySummary: jest
-        .fn()
-        .mockResolvedValue({ overallQualityGateStatus: 'COMPLETE' }),
-      getSourceHealth: jest.fn().mockResolvedValue({ sources: [] }),
       getNotificationOpsSummary: jest
         .fn()
         .mockResolvedValue({ totalDeliveries: 10 }),
@@ -83,8 +76,6 @@ describe('ConsoleController', () => {
       }),
       fetchIpos: jest.fn().mockResolvedValue({ httpStatus: 200, ipos: [], total: 0 }),
       syncIpos: jest.fn().mockResolvedValue({ totalFetched: 0, matchedUpdated: 0, newlyCreated: 0, skipped: 0, errorCount: 0, items: [] }),
-      previewProvenanceBackfill: jest.fn().mockResolvedValue({ ipoId: 'ipo-1', companyName: 'Acme', added: 12, preserved: 4, skipped: 5, details: [] }),
-      applyProvenanceBackfill: jest.fn().mockResolvedValue({ ipoId: 'ipo-1', companyName: 'Acme', added: 12, preserved: 4, skipped: 5, details: [] }),
     };
 
     timelineSchedulerService = {
@@ -240,32 +231,18 @@ describe('ConsoleController', () => {
     expect(service.getDashboardSummary).toHaveBeenCalled();
   });
 
-  it('should delegate IPO list query to service', async () => {
-    await controller.listIpos('test', 'OPEN', 'MAINBOARD', 'NSE', '1', '10');
-    expect(service.listIpos).toHaveBeenCalledWith({
-      q: 'test',
-      status: 'OPEN',
-      marketSegment: 'MAINBOARD',
-      exchange: 'NSE',
-      page: 1,
-      limit: 10,
-    });
-  });
+  it('should not render removed Explorer, Quality, Sources, Backfill Provenance, AI Research, or JSON Fill options in HTML', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/console')
+      .expect(200);
 
-  it('should delegate IPO detail query to service', async () => {
-    const res = await controller.getIpoDetail('ipo-1');
-    expect(res).toEqual({ id: 'ipo-1' });
-    expect(service.getIpoDetail).toHaveBeenCalledWith('ipo-1');
-  });
-
-  it('should delegate source health query to service', async () => {
-    await controller.getSourceHealth();
-    expect(service.getSourceHealth).toHaveBeenCalled();
-  });
-
-  it('should delegate data quality query to service', async () => {
-    await controller.getDataQualitySummary();
-    expect(service.getDataQualitySummary).toHaveBeenCalled();
+    expect(response.text).not.toContain('id="nav-btn-explorer"');
+    expect(response.text).not.toContain('id="nav-btn-quality"');
+    expect(response.text).not.toContain('id="nav-btn-sources"');
+    expect(response.text).not.toContain('Backfill IPOGuru Provenance');
+    expect(response.text).not.toContain('AI Research & Update');
+    expect(response.text).not.toContain('Upload JSON (Fill Missing Data)');
+    expect(response.text).not.toContain('Import IPO JSONs');
   });
 
   it('should delegate ipo-guru status query to ipoGuruService', async () => {
@@ -289,48 +266,6 @@ describe('ConsoleController', () => {
     const res = await controller.checkAllotmentAwaited();
     expect(timelineSchedulerService.checkAllotmentForAwaitedIpos).toHaveBeenCalled();
     expect(res).toEqual({ totalChecked: 2, totalUpdated: 1, results: [] });
-  });
-
-  it('should delegate provenance preview to ipoGuruService', async () => {
-    const res = await controller.previewIpoGuruProvenanceBackfill({ ipoId: 'ipo-1' });
-    expect(ipoGuruService.previewProvenanceBackfill).toHaveBeenCalledWith('ipo-1');
-    expect(res).toEqual({ ipoId: 'ipo-1', companyName: 'Acme', added: 12, preserved: 4, skipped: 5, details: [] });
-  });
-
-  it('should delegate provenance apply to ipoGuruService with authenticated admin user', async () => {
-    const mockReq = { user: { username: 'admin_test' } } as any;
-    const res = await controller.applyIpoGuruProvenanceBackfill({ ipoId: 'ipo-1' }, mockReq);
-    expect(ipoGuruService.applyProvenanceBackfill).toHaveBeenCalledWith('ipo-1', 'admin_test');
-    expect(res).toEqual({ ipoId: 'ipo-1', companyName: 'Acme', added: 12, preserved: 4, skipped: 5, details: [] });
-  });
-
-  it('should delegate single manual ipo provenance preview and apply', async () => {
-    await controller.previewSingleManualIpoProvenance('a7a4e3af-f954-4d70-9adb-9a57e4a90637');
-    expect(ipoGuruService.previewProvenanceBackfill).toHaveBeenCalledWith('a7a4e3af-f954-4d70-9adb-9a57e4a90637');
-
-    const mockReq = { user: { username: 'superadmin' } } as any;
-    await controller.applySingleManualIpoProvenance('a7a4e3af-f954-4d70-9adb-9a57e4a90637', mockReq);
-    expect(ipoGuruService.applyProvenanceBackfill).toHaveBeenCalledWith('a7a4e3af-f954-4d70-9adb-9a57e4a90637', 'superadmin');
-  });
-
-  it('should delegate enrichManualIpoWithAi to adminIpoService.enrichIpoWithAi', async () => {
-    const mockEnrichResult = {
-      result: {
-        ipoId: 'a7a4e3af-f954-4d70-9adb-9a57e4a90637',
-        status: 'COMPLETED',
-        missingFieldsDetected: ['aboutDescription'],
-        enrichedFields: ['aboutDescription'],
-        skippedFields: [],
-        durationMs: 1200,
-      },
-      updatedIpo: { id: 'a7a4e3af-f954-4d70-9adb-9a57e4a90637' },
-    };
-    adminIpoService.enrichIpoWithAi = jest.fn().mockResolvedValue(mockEnrichResult);
-
-    const res = await controller.enrichManualIpoWithAi('a7a4e3af-f954-4d70-9adb-9a57e4a90637', { forceRefresh: true });
-
-    expect(adminIpoService.enrichIpoWithAi).toHaveBeenCalledWith('a7a4e3af-f954-4d70-9adb-9a57e4a90637', true);
-    expect(res).toEqual(mockEnrichResult);
   });
 
   describe('User Management Endpoints', () => {

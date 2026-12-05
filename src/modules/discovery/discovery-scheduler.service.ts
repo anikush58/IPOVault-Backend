@@ -114,10 +114,7 @@ export class DiscoverySchedulerService
   ) {}
 
   getConfig(): DiscoverySchedulerConfig {
-    const enabled =
-      this.configService.get('DISCOVERY_SCHEDULER_ENABLED', {
-        infer: true,
-      }) ?? false;
+    // Permanently disabled: IPO data is sourced exclusively from IPO Guru API.
     const rawInterval = this.configService.get(
       'DISCOVERY_SCHEDULER_INTERVAL_MS',
       { infer: true },
@@ -136,7 +133,7 @@ export class DiscoverySchedulerService
       typeof rawDelay === 'number' && rawDelay >= 0 ? rawDelay : 0;
 
     return {
-      enabled: Boolean(enabled),
+      enabled: false,
       intervalMs,
       initialDelayMs,
     };

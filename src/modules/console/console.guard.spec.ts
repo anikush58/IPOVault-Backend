@@ -22,7 +22,7 @@ describe('ConsoleEnabledGuard', () => {
     expect(() => guard.canActivate()).toThrow(NotFoundException);
   });
 
-  it('rejects unauthenticated requests to /console/api/ipo-guru/provenance/preview', () => {
+  it('rejects unauthenticated requests to /console/api/ipo-guru/sync', () => {
     const configService = {
       get: jest.fn().mockImplementation((key: string) => {
         if (key === 'ENABLE_DATA_CONSOLE') return true;
@@ -35,7 +35,7 @@ describe('ConsoleEnabledGuard', () => {
     const mockContext = {
       switchToHttp: () => ({
         getRequest: () => ({
-          path: '/api/v1/console/api/ipo-guru/provenance/preview',
+          path: '/api/v1/console/api/ipo-guru/sync',
           headers: {},
         }),
       }),
@@ -61,7 +61,7 @@ describe('ConsoleEnabledGuard', () => {
     const mockContext = {
       switchToHttp: () => ({
         getRequest: () => ({
-          path: '/api/v1/console/api/ipo-guru/provenance/apply',
+          path: '/api/v1/console/api/ipo-guru/status',
           headers: {
             authorization: `Bearer ${validToken}`,
           },
